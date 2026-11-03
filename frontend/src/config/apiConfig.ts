@@ -65,6 +65,12 @@ export const API_CONFIG = {
     account: {
       profile: '/account',
       main: '/account/main',
+      history: '/account/history',
+      subaccounts: '/account/subaccounts',
+      deposit: (accountId: string) => `/account/${encodeURIComponent(accountId)}/deposit`,
+      withdraw: (accountId: string) => `/account/${encodeURIComponent(accountId)}/withdraw`,
+      transferQuote: '/account/transfers/quote',
+      transfers: '/account/transfers',
     },
 
     // ==================== USER AUTHENTICATION ====================
@@ -126,6 +132,15 @@ export const API_CONFIG = {
       chart: (symbol: string) => `/cfd/${symbol}/chart`,
       views: '/cfd/views',
       view: (id: string) => `/cfd/views/${encodeURIComponent(id)}`,
+    },
+
+    // ==================== CFD TRADING ====================
+    cfdTrading: {
+      specification: (symbol: string) => `/cfd/trading/instruments/${encodeURIComponent(symbol)}/specification`,
+      positions: '/cfd/trading/positions',
+      position: (id: string) => `/cfd/trading/positions/${encodeURIComponent(id)}`,
+      closePosition: (id: string) => `/cfd/trading/positions/${encodeURIComponent(id)}/close`,
+      transactions: '/cfd/trading/transactions',
     },
 
     // ==================== CRYPTO PORTFOLIO ====================

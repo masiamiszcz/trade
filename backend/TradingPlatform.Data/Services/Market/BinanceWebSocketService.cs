@@ -20,7 +20,7 @@ public class BinanceWebSocketService : BackgroundService, IBinanceWebSocketServi
     private readonly IStartupLoadCoordinator _startupLoadCoordinator;
 
     // ✅ FIX: Cache prices per symbol (not single price for all symbols)
-    private readonly Dictionary<string, decimal> _priceCache = new();
+    private readonly Dictionary<string, MarketPriceSnapshot> _priceCache = new();
 
     public BinanceWebSocketService(
         ILogger<BinanceWebSocketService> logger,
@@ -126,7 +126,9 @@ public class BinanceWebSocketService : BackgroundService, IBinanceWebSocketServi
                     var normalizedSymbol = trade.Symbol.Trim().ToUpperInvariant();
                     lock (_priceCache)
                     {
-                        _priceCache[normalizedSymbol] = trade.Price;
+                        _priceCache[normalizedSymbol] = new MarketPriceSnapshot(
+                            trade.Price,
+                            new DateTimeOffset(DateTime.SpecifyKind(trade.Timestamp, DateTimeKind.Utc)));
                     }
                     await _marketProcessor.HandleAsync(trade);
                     await _channel.Writer.WriteAsync(trade);
@@ -156,9 +158,26 @@ public class BinanceWebSocketService : BackgroundService, IBinanceWebSocketServi
         var normalizedSymbol = symbol.Trim().ToUpperInvariant();
         lock (_priceCache)
         {
-            if (_priceCache.TryGetValue(normalizedSymbol, out var p) && p > 0)
-                return Task.FromResult<decimal?>(p);
+            if (_priceCache.TryGetValue(normalizedSymbol, out var snapshot) && snapshot.Price > 0)
+                return Task.FromResult<decimal?>(snapshot.Price);
             return Task.FromResult<decimal?>(null);
+        }
+    }
+
+    public Task<MarketPriceSnapshot?> GetLatestPriceSnapshotAsync(
+        string symbol,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(symbol))
+            return Task.FromResult<MarketPriceSnapshot?>(null);
+
+        var normalizedSymbol = symbol.Trim().ToUpperInvariant();
+        lock (_priceCache)
+        {
+            return Task.FromResult(
+                _priceCache.TryGetValue(normalizedSymbol, out var snapshot) && snapshot.Price > 0
+                    ? snapshot
+                    : null);
         }
     }
 

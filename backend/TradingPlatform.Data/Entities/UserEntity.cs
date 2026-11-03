@@ -50,4 +50,5 @@ public sealed class UserEntity
 
     // 🧾 NAVIGATION
     public ICollection<AccountEntity> Accounts { get; set; } = new List<AccountEntity>();
+    public ICollection<CfdPositionEntity> CfdPositions { get; set; } = new List<CfdPositionEntity>();
 }

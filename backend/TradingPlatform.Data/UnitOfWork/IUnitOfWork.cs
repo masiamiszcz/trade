@@ -11,6 +11,11 @@ public interface IUnitOfWork : IAsyncDisposable
     IAccountRepository Accounts { get; }
     IPositionRepository Positions { get; }
     ICryptoTransactionRepository CryptoTransactions { get; }
+    ICfdInstrumentSpecificationRepository CfdInstrumentSpecifications { get; }
+    ICfdPositionRepository CfdPositions { get; }
+    ICfdTransactionRepository CfdTransactions { get; }
+    IAccountActivityRepository AccountActivities { get; }
+    IAccountTransferRepository AccountTransfers { get; }
     IInstrumentRepository Instruments { get; }
 
     /// <summary>

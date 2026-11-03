@@ -10,6 +10,9 @@ import { CfdSaveViewDialog } from '../components/cfd/CfdSaveViewDialog';
 import { CfdComparisonChart } from '../components/cfd/CfdComparisonChart';
 import { CFD_RANGE_OPTIONS, getCfdIntervalLabel, getCfdRangeLabel, getAllowedCfdIntervals } from '../components/cfd/cfdChartOptions';
 import { CfdInstrumentPickerDialog } from '../components/cfd/CfdInstrumentPickerDialog';
+import { CfdTradeDialog } from '../components/cfd/CfdTradeDialog';
+import { CfdTradingPanel } from '../components/cfd/CfdTradingPanel';
+import type { CfdPositionDirection } from '../services/CfdTradingService';
 import { useAccount } from '../hooks/useAccount';
 import { useCfdInstruments } from '../hooks/useCfdInstruments';
 import { useCfdMultiSignalR } from '../hooks/useCfdMultiSignalR';
@@ -56,8 +59,11 @@ export const CfdPage: React.FC = () => {
   const [drawings, setDrawings] = useState<CfdChartDrawing[]>([]);
   const [savedViewError, setSavedViewError] = useState<string | null>(null);
   const [seriesBySymbol, setSeriesBySymbol] = useState<Record<string, CfdChartSeriesSnapshot>>({});
+  const [openPositionSymbols, setOpenPositionSymbols] = useState<string[]>([]);
+  const [tradeDirection, setTradeDirection] = useState<CfdPositionDirection | null>(null);
+  const [tradingRefreshKey, setTradingRefreshKey] = useState(0);
   const tickHandlersRef = useRef(new Map<string, (update: PriceUpdate) => void>());
-  const { account } = useAccount();
+  const { account, refetch: refetchAccount } = useAccount();
 
   const requestedSymbols = searchParams.get('symbols');
   const savedViewId = searchParams.get('viewId');
@@ -147,7 +153,7 @@ export const CfdPage: React.FC = () => {
 
   const accessTokenFactory = useCallback(() => getAccessToken(), []);
   const { latestPrices, connectionState, error: signalRError } = useCfdMultiSignalR({
-    symbols: selectedSymbols,
+    symbols: [...new Set([...selectedSymbols, ...openPositionSymbols])],
     rangeMinutes,
     accessTokenFactory,
     onPriceUpdate,
@@ -164,6 +170,19 @@ export const CfdPage: React.FC = () => {
   const highlightedSeries = seriesBySymbol[highlightedSymbol];
   const selectedRangeLabel = getCfdRangeLabel(rangeMinutes);
   const intervalLabel = getCfdIntervalLabel(intervalMinutes);
+  const highlightedTick = latestPrices[highlightedSymbol];
+  const highlightedTickAge = highlightedTick
+    ? Date.now() - new Date(highlightedTick.timestamp).getTime()
+    : Infinity;
+  const hasFreshHighlightedTick = !!highlightedTick &&
+    highlightedTickAge >= 0 && highlightedTickAge <= 10_000 &&
+    Number.isFinite(highlightedTick.price) && highlightedTick.price > 0;
+
+  const handleTradeOpened = () => {
+    setTradeDirection(null);
+    setTradingRefreshKey((current) => current + 1);
+    void refetchAccount();
+  };
 
   const handleRefresh = () => {
     selectedSymbols.forEach((selected) => seriesBySymbol[selected]?.refetch());
@@ -279,6 +298,9 @@ export const CfdPage: React.FC = () => {
             onIntervalChange={setIntervalMinutes}
             onChartTypeChange={setChartType}
             onRefresh={handleRefresh}
+            onLong={() => setTradeDirection('Long')}
+            onShort={() => setTradeDirection('Short')}
+            tradingDisabled={!hasFreshHighlightedTick || selectedSymbols.length !== 1}
             onSaveView={() => {
               setSaveViewMessage(null);
               setSaveViewError(null);
@@ -333,6 +355,14 @@ export const CfdPage: React.FC = () => {
               ? 'Wykres porównuje zmianę procentową, a nie nominalną cenę — dzięki temu różne poziomy cen i waluty nie zniekształcają skali. Brakujące odcinki danych są pokazywane jako przerwy.'
               : `Aktualizacje ceny pochodzą z jednego połączenia SignalR. Interwał świecy: ${intervalLabel}.`}
           </p>
+          <CfdTradingPanel
+            key={tradingRefreshKey}
+            prices={latestPrices}
+            availableBalance={account?.availableBalance ?? null}
+            accountCurrency={account?.currency ?? ''}
+            onPositionsChange={setOpenPositionSymbols}
+            onAccountChanged={() => { void refetchAccount(); }}
+          />
         </>
       )}
 
@@ -350,6 +380,16 @@ export const CfdPage: React.FC = () => {
         onClose={() => setSaveDialogOpen(false)}
         onSave={(name) => void handleSaveView(name)}
       />
+      {tradeDirection && highlightedInstrument && (
+        <CfdTradeDialog
+          symbol={highlightedInstrument.symbol}
+          direction={tradeDirection}
+          requestedPrice={hasFreshHighlightedTick ? highlightedTick.price : null}
+          priceTimestamp={hasFreshHighlightedTick ? highlightedTick.timestamp : null}
+          onClose={() => setTradeDirection(null)}
+          onOpened={handleTradeOpened}
+        />
+      )}
     </main>
   );
 };

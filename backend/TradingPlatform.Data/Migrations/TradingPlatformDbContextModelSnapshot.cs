@@ -105,6 +105,74 @@ namespace TradingPlatform.Data.Migrations
                     b.ToTable("ExchangeRates", (string)null);
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.AccountActivityEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ActivityType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("BalanceAfter")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetimeoffset")
+                        .HasDefaultValueSql("SYSDATETIMEOFFSET()");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("InstrumentSymbol")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<Guid>("ReferenceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ReferenceType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_AccountActivities_Account_CreatedAtUtc");
+
+                    b.HasIndex("UserId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_AccountActivities_User_CreatedAtUtc");
+
+                    b.HasIndex("ReferenceType", "ReferenceId", "AccountId", "ActivityType")
+                        .IsUnique()
+                        .HasDatabaseName("IX_AccountActivities_Reference_Account_Type");
+
+                    b.ToTable("AccountActivities", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountActivities_Balance_NonNegative", "[BalanceAfter] >= 0");
+                        });
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.AccountEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -174,8 +242,7 @@ namespace TradingPlatform.Data.Migrations
                         .HasFilter("[AccountType] = 1");
 
                     b.HasIndex("UserId", "Pillar", "ParentAccountId")
-                        .IsUnique()
-                        .HasDatabaseName("IX_Accounts_OneSubaccountPerPillar")
+                        .HasDatabaseName("IX_Accounts_SubaccountsByUserPillar")
                         .HasFilter("[AccountType] = 2 AND [ParentAccountId] IS NOT NULL");
 
                     b.ToTable("Accounts", null, t =>
@@ -205,6 +272,16 @@ namespace TradingPlatform.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(3)
                         .HasColumnType("nvarchar(3)");
+
+                    b.Property<decimal?>("DestinationAmount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("DestinationCurrency")
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<decimal?>("ExchangeRate")
+                        .HasColumnType("decimal(18,8)");
 
                     b.Property<string>("ExternalReference")
                         .HasMaxLength(100)
@@ -658,6 +735,228 @@ namespace TradingPlatform.Data.Migrations
                     b.ToTable("CfdChartViews", (string)null);
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdInstrumentSpecificationEntity", b =>
+                {
+                    b.Property<Guid>("InstrumentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("ContractSize")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<bool>("IsTradingEnabled")
+                        .HasColumnType("bit");
+
+                    b.Property<decimal>("MaximumLeverage")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<decimal>("MinimumLeverage")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.HasKey("InstrumentId");
+
+                    b.ToTable("CfdInstrumentSpecifications", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CfdInstrumentSpecifications_ContractSize_Positive", "[ContractSize] > 0");
+
+                            t.HasCheckConstraint("CK_CfdInstrumentSpecifications_Leverage_Range", "[MinimumLeverage] >= 1 AND [MaximumLeverage] >= [MinimumLeverage]");
+                        });
+                });
+
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdPositionEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("AccountCurrency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal?>("ClosePrice")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<DateTimeOffset?>("ClosedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<decimal>("ContractSize")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<int>("Direction")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("EntryPrice")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<decimal>("InitialMargin")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<Guid>("InstrumentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Leverage")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<decimal>("NotionalValue")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<DateTimeOffset>("OpenedAtUtc")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetimeoffset")
+                        .HasDefaultValueSql("SYSDATETIMEOFFSET()");
+
+                    b.Property<decimal>("Quantity")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<string>("QuoteCurrency")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<decimal>("QuoteToAccountRateAtOpen")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<decimal?>("RealizedPnl")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<decimal>("ReservedMargin")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InstrumentId");
+
+                    b.HasIndex("AccountId", "Status", "OpenedAtUtc")
+                        .HasDatabaseName("IX_CfdPositions_Account_Status_OpenedAtUtc");
+
+                    b.HasIndex("UserId", "Symbol", "Status")
+                        .HasDatabaseName("IX_CfdPositions_User_Symbol_Status");
+
+                    b.ToTable("CfdPositions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CfdPositions_Closure_Fields", "([Status] = 1 AND [ClosedAtUtc] IS NULL AND [ClosePrice] IS NULL AND [RealizedPnl] IS NULL) OR ([Status] = 2 AND [ClosedAtUtc] IS NOT NULL AND [ClosePrice] IS NOT NULL AND [RealizedPnl] IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_CfdPositions_ContractSize_Positive", "[ContractSize] > 0");
+
+                            t.HasCheckConstraint("CK_CfdPositions_FinancialValues", "[NotionalValue] > 0 AND [InitialMargin] >= 0 AND [ReservedMargin] >= 0 AND [QuoteToAccountRateAtOpen] > 0");
+
+                            t.HasCheckConstraint("CK_CfdPositions_Leverage_Positive", "[Leverage] >= 1");
+
+                            t.HasCheckConstraint("CK_CfdPositions_Prices_Positive", "[EntryPrice] > 0 AND ([ClosePrice] IS NULL OR [ClosePrice] > 0)");
+
+                            t.HasCheckConstraint("CK_CfdPositions_Quantity_Positive", "[Quantity] > 0");
+                        });
+                });
+
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdTransactionEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetimeoffset")
+                        .HasDefaultValueSql("SYSDATETIMEOFFSET()");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<int>("Direction")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("ExecutionPrice")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<Guid>("InstrumentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Leverage")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<decimal>("MarginAmount")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<decimal>("NotionalValue")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<Guid>("PositionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Quantity")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<string>("QuoteCurrency")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<decimal>("QuoteToAccountRate")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<decimal>("RealizedPnl")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InstrumentId");
+
+                    b.HasIndex("PositionId");
+
+                    b.HasIndex("AccountId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_CfdTransactions_Account_CreatedAtUtc");
+
+                    b.HasIndex("UserId", "Symbol", "CreatedAtUtc")
+                        .HasDatabaseName("IX_CfdTransactions_User_Symbol_CreatedAtUtc");
+
+                    b.ToTable("CfdTransactions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CfdTransactions_ExecutionPrice_Positive", "[ExecutionPrice] > 0");
+
+                            t.HasCheckConstraint("CK_CfdTransactions_FinancialValues_NonNegative", "[NotionalValue] >= 0 AND [MarginAmount] >= 0 AND [QuoteToAccountRate] > 0");
+
+                            t.HasCheckConstraint("CK_CfdTransactions_Leverage_Positive", "[Leverage] >= 1");
+
+                            t.HasCheckConstraint("CK_CfdTransactions_Quantity_Positive", "[Quantity] > 0");
+                        });
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.CryptoTransactionEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1107,6 +1406,25 @@ namespace TradingPlatform.Data.Migrations
                     b.ToTable("Users", (string)null);
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.AccountActivityEntity", b =>
+                {
+                    b.HasOne("TradingPlatform.Data.Entities.AccountEntity", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Account");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.AccountEntity", b =>
                 {
                     b.HasOne("TradingPlatform.Data.Entities.AccountEntity", "ParentAccount")
@@ -1214,6 +1532,79 @@ namespace TradingPlatform.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdInstrumentSpecificationEntity", b =>
+                {
+                    b.HasOne("TradingPlatform.Data.Entities.InstrumentEntity", "Instrument")
+                        .WithOne("CfdSpecification")
+                        .HasForeignKey("TradingPlatform.Data.Entities.CfdInstrumentSpecificationEntity", "InstrumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Instrument");
+                });
+
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdPositionEntity", b =>
+                {
+                    b.HasOne("TradingPlatform.Data.Entities.AccountEntity", "Account")
+                        .WithMany("CfdPositions")
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.InstrumentEntity", "Instrument")
+                        .WithMany("CfdPositions")
+                        .HasForeignKey("InstrumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", "User")
+                        .WithMany("CfdPositions")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Account");
+
+                    b.Navigation("Instrument");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdTransactionEntity", b =>
+                {
+                    b.HasOne("TradingPlatform.Data.Entities.AccountEntity", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.InstrumentEntity", "Instrument")
+                        .WithMany()
+                        .HasForeignKey("InstrumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.CfdPositionEntity", "Position")
+                        .WithMany("Transactions")
+                        .HasForeignKey("PositionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Account");
+
+                    b.Navigation("Instrument");
+
+                    b.Navigation("Position");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.CryptoTransactionEntity", b =>
                 {
                     b.HasOne("TradingPlatform.Data.Entities.AccountEntity", "Account")
@@ -1270,6 +1661,8 @@ namespace TradingPlatform.Data.Migrations
 
             modelBuilder.Entity("TradingPlatform.Data.Entities.AccountEntity", b =>
                 {
+                    b.Navigation("CfdPositions");
+
                     b.Navigation("IncomingTransfers");
 
                     b.Navigation("OutgoingTransfers");
@@ -1279,14 +1672,25 @@ namespace TradingPlatform.Data.Migrations
                     b.Navigation("Subaccounts");
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.CfdPositionEntity", b =>
+                {
+                    b.Navigation("Transactions");
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.InstrumentEntity", b =>
                 {
+                    b.Navigation("CfdPositions");
+
+                    b.Navigation("CfdSpecification");
+
                     b.Navigation("Positions");
                 });
 
             modelBuilder.Entity("TradingPlatform.Data.Entities.UserEntity", b =>
                 {
                     b.Navigation("Accounts");
+
+                    b.Navigation("CfdPositions");
                 });
 #pragma warning restore 612, 618
         }

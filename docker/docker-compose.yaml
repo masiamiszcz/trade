@@ -3,12 +3,12 @@ services:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: trading-sql
     environment:
-      SA_PASSWORD: "YourStrong!Passw0rd"
+      SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in docker/.env}"
       ACCEPT_EULA: "Y"
     networks:
       - backend-sql
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'YourStrong!Passw0rd' -No -Q 'SELECT 1' || exit 1"]
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$${MSSQL_SA_PASSWORD}\" -No -Q 'SELECT 1' || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -28,11 +28,12 @@ services:
     environment:
       ASPNETCORE_URLS: "http://+:5001"
       ASPNETCORE_ENVIRONMENT: "Development"
-      ConnectionStrings__DefaultConnection: "Server=sqlserver;Database=TradingDB;User Id=sa;Password=YourStrong!Passw0rd;TrustServerCertificate=True"
-      ConnectionStrings__Redis: "redis:6379"
+      ConnectionStrings__DefaultConnection: "Server=sqlserver;Database=TradingDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in docker/.env};TrustServerCertificate=True"
+      ConnectionStrings__Redis: "redis:6379,password=${REDIS_PASSWORD:?Set REDIS_PASSWORD in docker/.env}"
       Jwt__Issuer: "TradingPlatform"
       Jwt__Audience: "TradingPlatformUsers"
-      Jwt__Key: "ThisIsAVerySecureSecretKeyForJwtTokenGenerationMinimum32Characters!"
+      Jwt__Key: "${JWT_KEY:?Set JWT_KEY in docker/.env}"
+      Encryption__MasterKey: "${ENCRYPTION_MASTER_KEY:?Set ENCRYPTION_MASTER_KEY in docker/.env}"
       Jwt__ExpiryMinutes: "60"
       BinanceCsv__FolderPath: "/app/csv"
     volumes:
@@ -45,6 +46,7 @@ services:
     networks:
       - backend-sql
       - backend-nginx
+      - backend-redis
     restart: on-failure
     logging:
       driver: "json-file"
@@ -71,9 +73,12 @@ services:
   redis:
     image: redis:7-alpine
     container_name: trading-redis
+    command: ["sh", "-c", "exec redis-server --requirepass \"$${REDIS_PASSWORD}\""]
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in docker/.env}"
 
     networks:
-      - backend-nginx
+      - backend-redis
     restart: on-failure
     logging:
       driver: "json-file"
@@ -89,6 +94,7 @@ services:
       - "80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/site.dev.conf:/etc/nginx/conf.d/site.conf:ro
     depends_on:
       - backend
       - frontend
@@ -123,3 +129,9 @@ networks:
     ipam:
       config:
         - subnet: 172.22.0.0/16
+
+  backend-redis:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.23.0.0/16

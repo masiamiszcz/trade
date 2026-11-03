@@ -1,53 +1,66 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Column, DataTable } from '../common/DataTable';
 import { useTransactions, Transaction } from '../../hooks/useTransactions';
 import './TransactionHistory.css';
 
-export const TransactionHistory: React.FC = () => {
-  const { transactions, loading, error, total, refetch } = useTransactions(20, 1);
+export const TransactionHistory: React.FC<{ refreshKey?: number }> = ({ refreshKey = 0 }) => {
   const [currentPage, setCurrentPage] = useState(1);
+  const { transactions, loading, error, total } = useTransactions(20, currentPage, refreshKey);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [refreshKey]);
 
   const columns: Column<Transaction>[] = [
     {
       key: 'createdAtUtc',
       label: 'Data',
-      width: '20%',
+      width: '12%',
       render: (value: string) => {
         const date = new Date(value);
-        return date.toLocaleDateString('pl-PL', {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
+        return date.toLocaleString('pl-PL');
       },
     },
     {
       key: 'type',
       label: 'Typ',
-      width: '15%',
+      width: '13%',
       render: (value: string) => {
         const typeLabel: Record<string, string> = {
-          DEPOSIT: 'Wpłata',
-          WITHDRAWAL: 'Wypłata',
-          BUY: 'Kupno',
-          SELL: 'Sprzedaż',
-          DIVIDEND: 'Dywidenda',
-          FEE: 'Opłata',
+          OpeningBalance: 'Saldo początkowe',
+          Deposit: 'Wpłata symulowana',
+          Withdrawal: 'Wypłata symulowana',
+          TransferIn: 'Przelew przychodzący',
+          TransferOut: 'Przelew wychodzący',
+          CryptoBuy: 'Kupno krypto',
+          CryptoSell: 'Sprzedaż krypto',
+          CfdOpen: 'Otwarcie CFD',
+          CfdClose: 'Zamknięcie CFD',
         };
         return typeLabel[value] || value;
       },
     },
     {
+      key: 'accountNumber',
+      label: 'Konto',
+      width: '12%',
+      render: (_value: string, item: Transaction) => item.accountName || item.accountNumber,
+    },
+    {
+      key: 'instrumentSymbol',
+      label: 'Instrument',
+      width: '9%',
+      render: (value: string | null) => value || '—',
+    },
+    {
       key: 'description',
       label: 'Opis',
-      width: '35%',
+      width: '22%',
     },
     {
       key: 'amount',
       label: 'Kwota',
-      width: '15%',
+      width: '10%',
       render: (value: number, item: Transaction) => {
         const isPositive = value >= 0;
         return (
@@ -63,13 +76,10 @@ export const TransactionHistory: React.FC = () => {
     {
       key: 'status',
       label: 'Status',
-      width: '15%',
+      width: '10%',
       render: (value: string) => {
         const statusLabel: Record<string, string> = {
-          COMPLETED: 'Ukończona',
-          PENDING: 'Oczekująca',
-          FAILED: 'Nieudana',
-          CANCELLED: 'Anulowana',
+          Completed: 'Ukończona',
         };
         return (
           <span className={`status-badge status-${value.toLowerCase()}`}>
@@ -78,11 +88,19 @@ export const TransactionHistory: React.FC = () => {
         );
       },
     },
+    {
+      key: 'balanceAfter',
+      label: 'Saldo po operacji',
+      width: '12%',
+      render: (value: number, item: Transaction) => `${value.toLocaleString('pl-PL', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} ${item.currency}`,
+    },
   ];
 
   const handlePageChange = (newPage: number) => {
     setCurrentPage(newPage);
-    refetch(newPage);
   };
 
   const pageCount = Math.ceil(total / 20);
@@ -97,7 +115,7 @@ export const TransactionHistory: React.FC = () => {
       {error && <div className="error-message">{error}</div>}
 
       <div className="transaction-table-wrapper">
-        <DataTable<Transaction>
+        <DataTable
           columns={columns}
           data={transactions}
           keyExtractor={(item) => item.id}

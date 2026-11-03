@@ -48,9 +48,8 @@ public sealed class AccountEntityConfiguration : IEntityTypeConfiguration<Accoun
             .HasDatabaseName("IX_Accounts_OneMainAccountPerUser");
 
         builder.HasIndex(x => new { x.UserId, x.Pillar, x.ParentAccountId })
-            .IsUnique()
             .HasFilter("[AccountType] = 2 AND [ParentAccountId] IS NOT NULL")
-            .HasDatabaseName("IX_Accounts_OneSubaccountPerPillar");
+            .HasDatabaseName("IX_Accounts_SubaccountsByUserPillar");
 
         builder.HasOne(x => x.ParentAccount)
             .WithMany(x => x.Subaccounts)

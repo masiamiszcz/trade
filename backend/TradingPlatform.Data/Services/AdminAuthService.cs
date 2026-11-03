@@ -312,8 +312,8 @@ public sealed class AdminAuthService : IAdminAuthService
         try
         {
             _logger.LogInformation(
-                "🔵 2FA setup STEP 2: START - Admin {AdminId}, registrationSessionId={SessionId}, code={Code}",
-                adminId, registrationSessionId, code);
+                "🔵 2FA setup STEP 2: START - Admin {AdminId}, registrationSessionId={SessionId}",
+                adminId, registrationSessionId);
 
             // 🔐 SECURITY: Retrieve TOTP secret from temporary Redis session
             // ⚠️ IMPORTANT: Use registrationSessionId (from JWT), NOT sessionId (from request body)
@@ -343,13 +343,12 @@ public sealed class AdminAuthService : IAdminAuthService
             _logger.LogInformation("✅ [STEP 2.2 OK] TOTP secret found in session. Secret length: {Length} chars", totpSecret.Length);
 
             // Verify TOTP code is correct
-            _logger.LogInformation("🔵 [STEP 2.3] Verifying TOTP code - Code={Code}, SecretLength={SecretLength}", code, totpSecret.Length);
+            _logger.LogInformation("Verifying TOTP code for AdminId {AdminId}", adminId);
             bool isCodeValid = _twoFactorService.VerifyCode(totpSecret, code);
             
             if (!isCodeValid)
             {
-                _logger.LogWarning("❌ [STEP 2.3 FAIL] Invalid 2FA code! Code={Code}, Secret length={SecretLength}, AdminId={AdminId}", 
-                    code, totpSecret.Length, adminId);
+                _logger.LogWarning("Invalid 2FA code for AdminId {AdminId}", adminId);
                 throw new InvalidOperationException("Invalid 2FA code");
             }
 

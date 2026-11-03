@@ -187,6 +187,23 @@ public class CryptoPortfolioControllerTests
     }
 
     [Fact]
+    public async Task GetTransactionsAsync_NormalizesFilterValuesCaseInsensitively()
+    {
+        var paginated = new PaginatedResult<CryptoTransactionDto>(
+            Array.Empty<CryptoTransactionDto>(), 0, 10, 0);
+        _mockService.Setup(x => x.GetTransactionsAsync(
+                _testAccountId, 10, 0, "Buy", "Completed", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result<PaginatedResult<CryptoTransactionDto>>.Success(paginated));
+
+        var response = await _controller.GetTransactionsAsync(
+            10, 0, "buy", "completed", CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(response);
+        _mockService.Verify(x => x.GetTransactionsAsync(
+            _testAccountId, 10, 0, "Buy", "Completed", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task GetTransactionsAsync_WithInvalidLimit_Returns400BadRequest()
     {
         // Act

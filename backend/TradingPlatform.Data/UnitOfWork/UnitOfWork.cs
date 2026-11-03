@@ -15,6 +15,11 @@ public sealed class UnitOfWork : IUnitOfWork
     public IAccountRepository Accounts { get; }
     public IPositionRepository Positions { get; }
     public ICryptoTransactionRepository CryptoTransactions { get; }
+    public ICfdInstrumentSpecificationRepository CfdInstrumentSpecifications { get; }
+    public ICfdPositionRepository CfdPositions { get; }
+    public ICfdTransactionRepository CfdTransactions { get; }
+    public IAccountActivityRepository AccountActivities { get; }
+    public IAccountTransferRepository AccountTransfers { get; }
     public IInstrumentRepository Instruments { get; }
 
     public UnitOfWork(
@@ -22,12 +27,22 @@ public sealed class UnitOfWork : IUnitOfWork
         IAccountRepository accountRepository,
         IPositionRepository positionRepository,
         ICryptoTransactionRepository cryptoTransactionRepository,
+        ICfdInstrumentSpecificationRepository cfdInstrumentSpecificationRepository,
+        ICfdPositionRepository cfdPositionRepository,
+        ICfdTransactionRepository cfdTransactionRepository,
+        IAccountActivityRepository accountActivityRepository,
+        IAccountTransferRepository accountTransferRepository,
         IInstrumentRepository instrumentRepository)
     {
         _dbContext = dbContext;
         Accounts = accountRepository;
         Positions = positionRepository;
         CryptoTransactions = cryptoTransactionRepository;
+        CfdInstrumentSpecifications = cfdInstrumentSpecificationRepository;
+        CfdPositions = cfdPositionRepository;
+        CfdTransactions = cfdTransactionRepository;
+        AccountActivities = accountActivityRepository;
+        AccountTransfers = accountTransferRepository;
         Instruments = instrumentRepository;
     }
 

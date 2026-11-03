@@ -12,6 +12,7 @@ using TradingPlatform.Data.External;
 using TradingPlatform.Data.Providers;
 using TradingPlatform.Data.Repositories;
 using TradingPlatform.Data.Services;
+using TradingPlatform.Data.Services.Cfd;
 using TradingPlatform.Data.Services.Market;
 using TradingPlatform.Data.UnitOfWork;
 using UnitOfWorkImpl = TradingPlatform.Data.UnitOfWork.UnitOfWork;
@@ -40,6 +41,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IUserRepository, SqlUserRepository>();
         services.AddScoped<IAccountRepository, SqlAccountRepository>();
         services.AddScoped<IAccountService, AccountService>();
+        services.AddScoped<IAccountActivityRepository, SqlAccountActivityRepository>();
+        services.AddScoped<IAccountTransferRepository, SqlAccountTransferRepository>();
+        services.AddScoped<IAccountActivityService, AccountActivityService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IUserAuthService, UserAuthService>();
         services.AddScoped<IHealthService, HealthService>();
@@ -126,7 +130,12 @@ public static class ServiceCollectionExtensions
         // Crypto Portfolio Services (ETAP 4-5)
         services.AddScoped<IPositionRepository, SqlPositionRepository>();
         services.AddScoped<ICryptoTransactionRepository, SqlCryptoTransactionRepository>();
+        services.AddScoped<ICfdInstrumentSpecificationRepository, SqlCfdInstrumentSpecificationRepository>();
+        services.AddScoped<ICfdPositionRepository, SqlCfdPositionRepository>();
+        services.AddScoped<ICfdTransactionRepository, SqlCfdTransactionRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWorkImpl>();
+        services.AddSingleton(TimeProvider.System);
+        services.AddScoped<ICfdTradingService, CfdTradingService>();
         services.AddScoped<IPortfolioTransactionService, PortfolioTransactionService>();
 
         return services;

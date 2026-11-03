@@ -19,6 +19,15 @@ public sealed class AccountTransferEntityConfiguration : IEntityTypeConfiguratio
         builder.Property(x => x.Amount)
             .HasColumnType("decimal(18,2)");
 
+        builder.Property(x => x.DestinationAmount)
+            .HasColumnType("decimal(18,2)");
+
+        builder.Property(x => x.DestinationCurrency)
+            .HasMaxLength(3);
+
+        builder.Property(x => x.ExchangeRate)
+            .HasColumnType("decimal(18,8)");
+
         builder.Property(x => x.Currency)
             .HasMaxLength(3)
             .IsRequired();

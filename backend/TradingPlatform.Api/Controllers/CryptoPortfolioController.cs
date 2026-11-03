@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TradingPlatform.Core.Dtos;
+using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Interfaces;
 
 namespace TradingPlatform.Api.Controllers
@@ -249,12 +250,24 @@ namespace TradingPlatform.Api.Controllers
                 return BadRequest(new ErrorResponse("InvalidOffset", "Offset must be non-negative"));
 
             // Validate optional filter parameters
-            if (!string.IsNullOrWhiteSpace(type) && type != "Buy" && type != "Sell")
-                return BadRequest(new ErrorResponse("InvalidType", "Type must be 'Buy' or 'Sell'"));
+            string? normalizedType = null;
+            if (!string.IsNullOrWhiteSpace(type))
+            {
+                if (!Enum.TryParse<TransactionType>(type, true, out var parsedType) ||
+                    !Enum.IsDefined(parsedType))
+                    return BadRequest(new ErrorResponse("InvalidType", "Type must be 'Buy' or 'Sell'"));
+                normalizedType = parsedType.ToString();
+            }
 
-            if (!string.IsNullOrWhiteSpace(status) && 
-                status != "Completed" && status != "Pending" && status != "Rejected" && status != "Cancelled")
-                return BadRequest(new ErrorResponse("InvalidStatus", "Status must be 'Completed', 'Pending', 'Rejected', or 'Cancelled'"));
+            string? normalizedStatus = null;
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                if (!Enum.TryParse<TransactionStatus>(status, true, out var parsedStatus) ||
+                    !Enum.IsDefined(parsedStatus))
+                    return BadRequest(new ErrorResponse(
+                        "InvalidStatus", "Status must be 'Completed', 'Pending', 'Rejected', or 'Cancelled'"));
+                normalizedStatus = parsedStatus.ToString();
+            }
 
             var userIdClaim = User.FindFirst("sub")?.Value ?? User.FindFirst("oid")?.Value;
             if (!Guid.TryParse(userIdClaim, out var userId))
@@ -264,8 +277,8 @@ namespace TradingPlatform.Api.Controllers
                 userId,
                 limit,
                 offset,
-                type,
-                status,
+                normalizedType,
+                normalizedStatus,
                 cancellationToken);
 
             if (!result.IsSuccess)

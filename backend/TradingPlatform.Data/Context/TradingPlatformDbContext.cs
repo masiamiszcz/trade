@@ -13,6 +13,10 @@ public sealed class TradingPlatformDbContext(DbContextOptions<TradingPlatformDbC
     public DbSet<InstrumentEntity> Instruments => Set<InstrumentEntity>();
     public DbSet<PositionEntity> Positions => Set<PositionEntity>();
     public DbSet<CryptoTransactionEntity> CryptoTransactions => Set<CryptoTransactionEntity>();
+    public DbSet<AccountActivityEntity> AccountActivities => Set<AccountActivityEntity>();
+    public DbSet<CfdInstrumentSpecificationEntity> CfdInstrumentSpecifications => Set<CfdInstrumentSpecificationEntity>();
+    public DbSet<CfdPositionEntity> CfdPositions => Set<CfdPositionEntity>();
+    public DbSet<CfdTransactionEntity> CfdTransactions => Set<CfdTransactionEntity>();
     public DbSet<AccountTransferEntity> AccountTransfers => Set<AccountTransferEntity>();
     public DbSet<AuditLogEntity> AuditLogs => Set<AuditLogEntity>();
     public DbSet<AdminInvitationEntity> AdminInvitations => Set<AdminInvitationEntity>();

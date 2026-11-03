@@ -60,8 +60,8 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
           }}
         >
           <option value="">All Types</option>
-          <option value="BUY">Buy</option>
-          <option value="SELL">Sell</option>
+          <option value="Buy">Buy</option>
+          <option value="Sell">Sell</option>
         </select>
 
         <select
@@ -72,8 +72,10 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
           }}
         >
           <option value="">All Status</option>
-          <option value="COMPLETED">Completed</option>
-          <option value="FAILED">Failed</option>
+          <option value="Completed">Completed</option>
+          <option value="Pending">Pending</option>
+          <option value="Rejected">Rejected</option>
+          <option value="Cancelled">Cancelled</option>
         </select>
 
         <button onClick={() => fetchTransactions()} disabled={loading}>

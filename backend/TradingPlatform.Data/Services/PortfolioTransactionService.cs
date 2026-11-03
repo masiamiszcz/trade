@@ -63,13 +63,15 @@ namespace TradingPlatform.Data.Services
                     return Result<CryptoTransactionDto>.Failure("AccountNotFound", "Account not found");
                 }
 
-                if (account.AvailableBalance < totalValue)
+                var amountInAccountCurrency = decimal.Round(
+                    await _exchangeService.ConvertCurrencyAsync("USD", account.Currency, totalValue),
+                    2,
+                    MidpointRounding.AwayFromZero);
+                if (account.AvailableBalance < amountInAccountCurrency)
                 {
                     await _unitOfWork.RollbackAsync(cancellationToken);
                     return Result<CryptoTransactionDto>.Failure("InsufficientFunds", "Not enough available balance");
                 }
-
-                var amountInAccountCurrency = await _exchangeService.ConvertCurrencyAsync("USD", account.Currency, totalValue);
 
                 var instrument = await _unitOfWork.Instruments.GetBySymbolAsync(
                     symbol,
@@ -104,6 +106,23 @@ namespace TradingPlatform.Data.Services
 
                 var updatedAccount = account with { AvailableBalance = account.AvailableBalance - amountInAccountCurrency };
                 await _unitOfWork.Accounts.UpdateAsync(updatedAccount, cancellationToken);
+                await _unitOfWork.AccountActivities.AddAsync(
+                    new Core.Models.AccountActivity(
+                        Guid.NewGuid(),
+                        account.UserId,
+                        account.Id,
+                        account.AccountNumber,
+                        account.Name,
+                        "CryptoBuy",
+                        symbol,
+                        $"Kupno {symbol}",
+                        -amountInAccountCurrency,
+                        account.Currency,
+                        updatedAccount.AvailableBalance,
+                        "CryptoTransaction",
+                        completedTx.Id,
+                        completedTx.CreatedAt),
+                    cancellationToken);
 
                 var position = await _unitOfWork.Positions.GetByUserAndSymbolAsync(account.UserId, symbol, cancellationToken);
                 if (position == null)
@@ -196,7 +215,10 @@ namespace TradingPlatform.Data.Services
                     return Result<CryptoTransactionDto>.Failure("InsufficientPosition", "Not enough quantity to sell");
                 }
 
-                var amountInAccountCurrency = await _exchangeService.ConvertCurrencyAsync("USD", account.Currency, totalValue);
+                var amountInAccountCurrency = decimal.Round(
+                    await _exchangeService.ConvertCurrencyAsync("USD", account.Currency, totalValue),
+                    2,
+                    MidpointRounding.AwayFromZero);
 
                 var instrument = await _unitOfWork.Instruments.GetBySymbolAsync(
                     symbol,
@@ -243,6 +265,23 @@ namespace TradingPlatform.Data.Services
 
                 var updatedAccount = account with { AvailableBalance = account.AvailableBalance + amountInAccountCurrency };
                 await _unitOfWork.Accounts.UpdateAsync(updatedAccount, cancellationToken);
+                await _unitOfWork.AccountActivities.AddAsync(
+                    new Core.Models.AccountActivity(
+                        Guid.NewGuid(),
+                        account.UserId,
+                        account.Id,
+                        account.AccountNumber,
+                        account.Name,
+                        "CryptoSell",
+                        symbol,
+                        $"Sprzedaż {symbol}",
+                        amountInAccountCurrency,
+                        account.Currency,
+                        updatedAccount.AvailableBalance,
+                        "CryptoTransaction",
+                        completedTx.Id,
+                        completedTx.CreatedAt),
+                    cancellationToken);
 
                 await _unitOfWork.CommitAsync(cancellationToken);
 
@@ -297,10 +336,10 @@ namespace TradingPlatform.Data.Services
 
         public async Task<Result<PaginatedResult<CryptoTransactionDto>>> GetTransactionsAsync(Guid userId, int limit, int offset, string? type, string? status, CancellationToken cancellationToken)
         {
-            var txs = (await _unitOfWork.CryptoTransactions.GetByUserIdAsync(userId, limit, offset, cancellationToken)).ToList();
-
-            if (!string.IsNullOrWhiteSpace(type)) txs = txs.Where(t => t.Type == type).ToList();
-            if (!string.IsNullOrWhiteSpace(status)) txs = txs.Where(t => t.Status == status).ToList();
+            var txs = (await _unitOfWork.CryptoTransactions.GetFilteredPageByUserAsync(
+                userId, type, status, limit, offset, cancellationToken)).ToList();
+            var total = await _unitOfWork.CryptoTransactions.GetCountFilteredByUserAsync(
+                userId, type, status, cancellationToken);
 
             var items = txs.Select(t => new CryptoTransactionDto(
                 t.Id,
@@ -316,7 +355,7 @@ namespace TradingPlatform.Data.Services
                 t.CompletedAt,
                 t.ErrorReason)).ToList();
 
-            var result = new PaginatedResult<CryptoTransactionDto>(items, items.Count, limit, offset);
+            var result = new PaginatedResult<CryptoTransactionDto>(items, total, limit, offset);
             return Result<PaginatedResult<CryptoTransactionDto>>.Success(result);
         }
 

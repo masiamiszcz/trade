@@ -46,6 +46,8 @@ yarn-error.log
 .env
 .env.local
 .env.*.local
+docker/.env
+docker/ssl-certs/
 
 # Logs
 logs/

@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
-import { useAccount } from '../hooks/useAccount';
 import { PortfolioPanel } from '../components/crypto/PortfolioPanel';
 import { TransactionHistory } from '../components/crypto/TransactionHistory';
+import { AccountManagementPanel } from '../components/user/AccountManagementPanel';
 import { TransactionHistory as UserTransactionHistory } from '../components/user/TransactionHistory';
 import './AccountWithPortfolioPage.css';
 
 export const AccountWithPortfolioPage: React.FC = () => {
-  const { account, loading, error } = useAccount();
   const [activeTab, setActiveTab] = useState<'portfolio' | 'account'>('account');
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
 
   return (
     <div className="account-portfolio-page">
@@ -58,48 +58,12 @@ export const AccountWithPortfolioPage: React.FC = () => {
               <p>Informacje o koncie i historii transakcji</p>
             </div>
 
-            {/* Account Card */}
-            <div className="account-card">
-              {loading && <p className="loading-text">Ładowanie...</p>}
-              {error && <p className="error-text">{error}</p>}
-              {account ? (
-                <>
-                  <div className="balance-section">
-                    <p className="balance-label">Saldo Dostępne</p>
-                    <h3 className="balance-amount">
-                      {account.availableBalance.toLocaleString('pl-PL', {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </h3>
-                    <p className="currency-label">{account.currency}</p>
-                  </div>
-                  
-                  <div className="account-details">
-                    <div className="detail-item">
-                      <span className="detail-label">Numer Konta:</span>
-                      <span className="detail-value">{account.accountNumber}</span>
-                    </div>
-                    <div className="detail-item">
-                      <span className="detail-label">Saldo Zarezerwowane:</span>
-                      <span className="detail-value">
-                        {account.reservedBalance.toLocaleString('pl-PL', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                !loading && !error && <p className="loading-text">Brak danych konta.</p>
-              )}
-            </div>
+            <AccountManagementPanel onActivity={() => setHistoryRefreshKey((key) => key + 1)} />
 
             {/* Transaction History */}
             <div className="transaction-history-section">
               <h3>Historia Transakcji</h3>
-              <UserTransactionHistory />
+              <UserTransactionHistory refreshKey={historyRefreshKey} />
             </div>
           </div>
         )}

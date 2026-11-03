@@ -10,6 +10,7 @@
 - **Authentication System** with JWT tokens
 - **Modular Architecture** with clean separation of concerns
 - **REST API Integration** with backend services
+- **Account activity ledger** with account management, simulated deposits/withdrawals, and internal transfers
 
 ## 🏗️ Architecture
 
@@ -23,6 +24,14 @@ src/
 ├── types/           # TypeScript type definitions
 └── utils/           # Helper functions and validators
 ```
+
+## Account management and history
+
+The account page loads its history from the authenticated backend account-history endpoint; it does not use mock transactions. The history includes completed balance changes from crypto and CFD trades, simulated deposits and withdrawals, internal transfers, and account opening balances. The migration records the current available balance of each existing funded account as the opening snapshot; it does not invent individual historical trades. Each entry includes the signed amount, currency, instrument when applicable, description, timestamp, and resulting balance.
+
+Users can create up to five subaccounts, simulate deposits and withdrawals, and transfer between their own accounts. Cross-currency transfers require a live quote and a separate confirmation; the backend revalidates the quote and updates both account balances and history entries in one transaction. These cash operations are simulations and do not move real funds.
+
+Apply the backend EF Core migration before using these features so the `AccountActivities` table and transfer conversion fields exist.
 
 ## 📋 Requirements
 

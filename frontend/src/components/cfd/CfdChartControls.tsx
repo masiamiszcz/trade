@@ -13,6 +13,9 @@ interface CfdChartControlsProps {
   onChartTypeChange: (chartType: CfdChartType) => void;
   onRefresh: () => void;
   onSaveView: () => void;
+  onLong: () => void;
+  onShort: () => void;
+  tradingDisabled: boolean;
 }
 
 export const CfdChartControls: React.FC<CfdChartControlsProps> = ({
@@ -26,6 +29,9 @@ export const CfdChartControls: React.FC<CfdChartControlsProps> = ({
   onChartTypeChange,
   onRefresh,
   onSaveView,
+  onLong,
+  onShort,
+  tradingDisabled,
 }) => (
   <div className="cfd-chart-toolbar">
     <div className="cfd-toolbar-group" aria-label="Zakres wykresu">
@@ -88,12 +94,28 @@ export const CfdChartControls: React.FC<CfdChartControlsProps> = ({
       <button type="button" className="cfd-option-button" onClick={onRefresh} disabled={loading}>
         {loading ? 'Ładowanie…' : 'Odśwież'}
       </button>
-      <button type="button" className="cfd-trade-button cfd-trade-long" disabled title="Dostępne po dodaniu obsługi backendowej">
-        Long
-      </button>
-      <button type="button" className="cfd-trade-button cfd-trade-short" disabled title="Dostępne po dodaniu obsługi backendowej">
-        Short
-      </button>
+      {showChartTypeToggle && (
+        <>
+          <button
+            type="button"
+            className="cfd-trade-button cfd-trade-long"
+            onClick={onLong}
+            disabled={tradingDisabled}
+            title={tradingDisabled ? 'Oczekiwanie na aktualną cenę rynkową' : 'Otwórz pozycję Long'}
+          >
+            Long
+          </button>
+          <button
+            type="button"
+            className="cfd-trade-button cfd-trade-short"
+            onClick={onShort}
+            disabled={tradingDisabled}
+            title={tradingDisabled ? 'Oczekiwanie na aktualną cenę rynkową' : 'Otwórz pozycję Short'}
+          >
+            Short
+          </button>
+        </>
+      )}
     </div>
   </div>
 );

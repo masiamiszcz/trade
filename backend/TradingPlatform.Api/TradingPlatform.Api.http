@@ -4,3 +4,42 @@ GET {{TradingPlatform.Api_HostAddress}}/weatherforecast/
 Accept: application/json
 
 ###
+
+@token = replace-with-a-valid-jwt
+
+### Read CFD trading specification for the main account
+GET {{TradingPlatform.Api_HostAddress}}/api/cfd/trading/instruments/BTCUSDT/specification
+Authorization: Bearer {{token}}
+Accept: application/json
+
+### List open CFD positions for the main account
+GET {{TradingPlatform.Api_HostAddress}}/api/cfd/trading/positions?openOnly=true
+Authorization: Bearer {{token}}
+Accept: application/json
+
+### Open a CFD long position
+POST {{TradingPlatform.Api_HostAddress}}/api/cfd/trading/positions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "symbol": "BTCUSDT",
+  "direction": "Long",
+  "quantity": 0.01,
+  "leverage": 2,
+  "requestedPrice": 65000
+}
+
+### Close a CFD position (replace positionId with the returned ID)
+POST {{TradingPlatform.Api_HostAddress}}/api/cfd/trading/positions/{{positionId}}/close
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "requestedPrice": 65000
+}
+
+### Read CFD transaction history
+GET {{TradingPlatform.Api_HostAddress}}/api/cfd/trading/transactions?limit=50&offset=0
+Authorization: Bearer {{token}}
+Accept: application/json

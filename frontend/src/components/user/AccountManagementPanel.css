@@ -1,0 +1,261 @@
+.account-management {
+  width: 100%;
+}
+
+.account-management-header,
+.account-management-actions,
+.managed-account-heading,
+.managed-account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.account-management-header {
+  margin-bottom: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.account-management-header h2 {
+  margin: 0;
+  color: #fff;
+}
+
+.account-management-header p,
+.account-limit-note,
+.managed-account-heading p,
+.managed-account-reserved {
+  color: #aab4ca;
+  font-size: 0.9rem;
+}
+
+.account-management-header p {
+  margin: 0.4rem 0 0;
+}
+
+.account-action-button,
+.managed-account-actions button {
+  border: 1px solid rgba(0, 212, 255, 0.4);
+  border-radius: 8px;
+  padding: 0.7rem 1rem;
+  background: linear-gradient(135deg, #00a8cc, #0d749c);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.account-action-button.secondary,
+.managed-account-actions button {
+  background: rgba(0, 212, 255, 0.1);
+  color: #6de8ff;
+}
+
+.account-action-button:disabled,
+.managed-account-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.account-limit-note {
+  margin: 0.5rem 0 1rem;
+}
+
+.account-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+}
+
+.managed-account-card {
+  padding: 1.25rem;
+  border: 1px solid rgba(0, 212, 255, 0.2);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(26, 26, 46, 0.95), rgba(22, 33, 62, 0.95));
+}
+
+.managed-account-heading {
+  align-items: flex-start;
+}
+
+.managed-account-heading h3 {
+  margin: 0.4rem 0 0;
+  color: #fff;
+}
+
+.managed-account-heading p {
+  margin: 0.3rem 0 0;
+  font-family: 'Courier New', monospace;
+}
+
+.managed-account-pillar {
+  color: #00d4ff;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+}
+
+.managed-account-status {
+  color: #1de9b6;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+}
+
+.managed-account-balance {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 1.25rem;
+  color: #aab4ca;
+}
+
+.managed-account-balance strong {
+  color: #1de9b6;
+  font-size: 1.35rem;
+}
+
+.managed-account-reserved {
+  margin: 0.65rem 0 1rem;
+}
+
+.managed-account-actions {
+  justify-content: flex-start;
+}
+
+.account-empty-state {
+  padding: 1.5rem;
+  color: #aab4ca;
+  text-align: center;
+}
+
+.account-feedback {
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+}
+
+.account-feedback.error {
+  border: 1px solid rgba(255, 107, 157, 0.35);
+  background: rgba(255, 107, 157, 0.1);
+  color: #ff9bbf;
+}
+
+.account-feedback.success {
+  border: 1px solid rgba(29, 233, 182, 0.35);
+  background: rgba(29, 233, 182, 0.1);
+  color: #1de9b6;
+}
+
+.account-modal-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(5, 9, 20, 0.78);
+}
+
+.account-operation-dialog {
+  position: relative;
+  width: min(100%, 520px);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 1.75rem;
+  border: 1px solid rgba(0, 212, 255, 0.35);
+  border-radius: 14px;
+  background: #151a2d;
+  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.5);
+}
+
+.account-operation-dialog h3 {
+  margin: 0 2rem 1.25rem 0;
+  color: #fff;
+}
+
+.account-operation-dialog form,
+.account-operation-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.account-operation-dialog form {
+  gap: 1rem;
+}
+
+.account-operation-dialog label {
+  color: #d3d9e8;
+  font-size: 0.9rem;
+}
+
+.account-operation-dialog input,
+.account-operation-dialog select {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid rgba(0, 212, 255, 0.25);
+  border-radius: 7px;
+  background: #0e1426;
+  color: #fff;
+}
+
+.account-dialog-close {
+  position: absolute;
+  top: 0.8rem;
+  right: 0.9rem;
+  border: 0;
+  background: transparent;
+  color: #cbd4e8;
+  font-size: 1.7rem;
+  cursor: pointer;
+}
+
+.account-dialog-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.operation-account-summary,
+.simulation-warning,
+.quote-expiry {
+  margin: 0;
+  color: #aab4ca;
+  font-size: 0.9rem;
+}
+
+.simulation-warning {
+  color: #ffd166;
+}
+
+.transfer-confirmation {
+  padding: 1rem;
+  border: 1px solid rgba(29, 233, 182, 0.3);
+  border-radius: 10px;
+  background: rgba(29, 233, 182, 0.06);
+}
+
+.transfer-confirmation h4 {
+  margin: 0 0 0.75rem;
+  color: #1de9b6;
+}
+
+.transfer-confirmation p {
+  margin: 0.45rem 0;
+  color: #d3d9e8;
+}
+
+.transfer-confirmation .quote-expiry {
+  color: #aab4ca;
+  font-size: 0.8rem;
+}
+
+.transfer-confirmation button {
+  margin-top: 0.8rem;
+}
+
+@media (max-width: 640px) {
+  .account-management-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

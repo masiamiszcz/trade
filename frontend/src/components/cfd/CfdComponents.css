@@ -236,6 +236,244 @@
   opacity: 1;
 }
 
+.cfd-trading-panel {
+  width: 100%;
+  max-width: 1480px;
+  margin: 24px auto 0;
+  padding: 20px;
+  border: 1px solid rgba(126, 160, 199, 0.17);
+  border-radius: 16px;
+  color: #dce8f8;
+  background: rgba(12, 24, 41, 0.88);
+}
+
+.cfd-trading-panel-heading,
+.cfd-trade-dialog-header,
+.cfd-trade-dialog-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.cfd-trading-panel-heading h2 {
+  margin: 6px 0 0;
+  color: #f3f7ff;
+  font-size: 1.2rem;
+}
+
+.cfd-trading-balance {
+  margin: 0 0 0 auto;
+  color: #9eacc1;
+  font-size: 0.8rem;
+}
+
+.cfd-trading-balance strong {
+  color: #65d6a2;
+  font-variant-numeric: tabular-nums;
+}
+
+.cfd-trading-panel h3 {
+  margin: 24px 0 10px;
+  color: #dce8f8;
+  font-size: 0.95rem;
+}
+
+.cfd-trading-table-wrap {
+  overflow-x: auto;
+}
+
+.cfd-trading-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.cfd-trading-table th,
+.cfd-trading-table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid rgba(126, 160, 199, 0.12);
+  text-align: left;
+}
+
+.cfd-trading-table th {
+  color: #899bb3;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+}
+
+.cfd-trading-table .is-long {
+  color: #65d6a2;
+}
+
+.cfd-trading-table .is-short {
+  color: #ff9aaa;
+}
+
+.cfd-close-position {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 127, 145, 0.4);
+  border-radius: 7px;
+  color: #ffb1bd;
+  background: rgba(255, 127, 145, 0.08);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cfd-close-position:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.cfd-trade-state {
+  color: #9eacc1;
+  font-size: 0.84rem;
+}
+
+.cfd-trade-error {
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 127, 145, 0.3);
+  border-radius: 9px;
+  color: #ff9aaa;
+  background: rgba(255, 127, 145, 0.08);
+  font-size: 0.82rem;
+}
+
+.cfd-dialog-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(2, 8, 17, 0.76);
+}
+
+.cfd-trade-dialog {
+  width: min(100%, 460px);
+  padding: 22px;
+  border: 1px solid rgba(126, 160, 199, 0.25);
+  border-radius: 16px;
+  color: #dce8f8;
+  background: #0c1829;
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.48);
+}
+
+.cfd-trade-dialog-header {
+  margin-bottom: 18px;
+}
+
+.cfd-trade-dialog-header h2 {
+  margin: 7px 0 0;
+  color: #f3f7ff;
+  font-size: 1.25rem;
+}
+
+.cfd-trade-dialog-header h2.is-long {
+  color: #65d6a2;
+}
+
+.cfd-trade-dialog-header h2.is-short {
+  color: #ff9aaa;
+}
+
+.cfd-dialog-close {
+  border: 0;
+  color: #9eacc1;
+  background: transparent;
+  font-size: 1.8rem;
+  cursor: pointer;
+}
+
+.cfd-trade-price,
+.cfd-trade-field {
+  display: grid;
+  gap: 7px;
+  margin-bottom: 14px;
+  color: #9eacc1;
+  font-size: 0.78rem;
+}
+
+.cfd-trade-price strong {
+  color: #f3f7ff;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cfd-trade-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 11px;
+  border: 1px solid rgba(126, 160, 199, 0.25);
+  border-radius: 8px;
+  outline: none;
+  color: #f3f7ff;
+  background: rgba(5, 14, 26, 0.75);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.cfd-trade-field input:focus {
+  border-color: rgba(101, 214, 162, 0.65);
+}
+
+.cfd-trade-estimate {
+  margin: 18px 0;
+  padding: 12px;
+  border-radius: 9px;
+  background: rgba(5, 14, 26, 0.5);
+}
+
+.cfd-trade-estimate div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.78rem;
+}
+
+.cfd-trade-estimate div + div {
+  margin-top: 9px;
+}
+
+.cfd-trade-estimate dt {
+  color: #9eacc1;
+}
+
+.cfd-trade-estimate dd {
+  margin: 0;
+  color: #e8f3ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.cfd-trade-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.cfd-trade-submit {
+  min-height: 36px;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: #06140f;
+  background: #65d6a2;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.cfd-trade-submit.is-short {
+  color: #1b080c;
+  background: #ff9aaa;
+}
+
+.cfd-trade-submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .cfd-comparison-legend-name,
 .cfd-comparison-legend-values {
   display: flex;

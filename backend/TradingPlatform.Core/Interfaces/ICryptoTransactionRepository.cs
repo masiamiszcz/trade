@@ -44,6 +44,18 @@ public interface ICryptoTransactionRepository
         string? type = null,
         string? status = null,
         CancellationToken cancellationToken = default);
+    Task<IEnumerable<CryptoTransaction>> GetFilteredPageByUserAsync(
+        Guid userId,
+        string? type,
+        string? status,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken = default);
+    Task<int> GetCountFilteredByUserAsync(
+        Guid userId,
+        string? type,
+        string? status,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Add new transaction

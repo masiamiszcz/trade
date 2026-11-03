@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using System.Data;
 using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Models;
@@ -57,7 +58,63 @@ public sealed class SqlAccountRepository : IAccountRepository
         };
 
         _dbContext.Accounts.Add(entity);
+        if (account.AvailableBalance > 0m)
+        {
+            _dbContext.AccountActivities.Add(new AccountActivityEntity
+            {
+                Id = Guid.NewGuid(),
+                UserId = account.UserId,
+                AccountId = account.Id,
+                ActivityType = "OpeningBalance",
+                Description = "Saldo początkowe konta",
+                Amount = account.AvailableBalance,
+                Currency = account.Currency,
+                BalanceAfter = account.AvailableBalance,
+                ReferenceType = "Account",
+                ReferenceId = account.Id,
+                CreatedAtUtc = account.CreatedAtUtc
+            });
+        }
         await Task.CompletedTask;
+    }
+
+    public async Task<bool> TryAddSubaccountAsync(
+        Account account,
+        int maximumSubaccounts,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable,
+            cancellationToken);
+
+        var subaccountCount = await _dbContext.Accounts.CountAsync(
+            x => x.UserId == account.UserId && x.AccountType == AccountType.Subaccount,
+            cancellationToken);
+        if (subaccountCount >= maximumSubaccounts)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return false;
+        }
+
+        _dbContext.Accounts.Add(new AccountEntity
+        {
+            Id = account.Id,
+            UserId = account.UserId,
+            ParentAccountId = account.ParentAccountId,
+            AccountNumber = account.AccountNumber,
+            Name = account.Name,
+            AccountType = account.AccountType,
+            Pillar = account.Pillar,
+            Status = account.Status,
+            Currency = account.Currency,
+            AvailableBalance = account.AvailableBalance,
+            ReservedBalance = account.ReservedBalance,
+            CreatedAtUtc = account.CreatedAtUtc
+        });
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     public async Task UpdateAsync(Account account, CancellationToken cancellationToken = default)

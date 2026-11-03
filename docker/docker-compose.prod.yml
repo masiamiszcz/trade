@@ -34,10 +34,17 @@ services:
 
   nginx:
     restart: always
-    volumes:
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes: !override
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/site.prod.conf.template:/etc/nginx/templates/site.conf.template:ro
       - ./ssl-certs:/etc/nginx/certs:ro
       - nginx-cache:/var/cache/nginx
+    environment:
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?Set PUBLIC_HOSTNAME in docker/.env}
+      NGINX_ENVSUBST_FILTER: "^PUBLIC_HOSTNAME$"
     logging:
       driver: "json-file"
       options:

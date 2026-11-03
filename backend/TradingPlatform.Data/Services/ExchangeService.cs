@@ -24,29 +24,51 @@ public class ExchangeService : IExchangeService
 
     public async Task<decimal> ConvertCurrencyAsync(string fromCurrency, string toCurrency, decimal amount)
     {
+        var quote = await GetQuoteAsync(fromCurrency, toCurrency, amount);
+        return quote.ConvertedAmount;
+    }
+
+    public async Task<TradingPlatform.Core.Models.CurrencyConversionQuote> GetQuoteAsync(
+        string fromCurrency,
+        string toCurrency,
+        decimal amount,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var from = fromCurrency.Trim().ToUpperInvariant();
+        var to = toCurrency.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to))
+            throw new ArgumentException("Both currencies are required.");
+
+        var rate = await GetRateAsync(from, to);
+        return new TradingPlatform.Core.Models.CurrencyConversionQuote(
+            from,
+            to,
+            rate * ExchangeMargin,
+            amount * rate * ExchangeMargin);
+    }
+
+    private async Task<decimal> GetRateAsync(string fromCurrency, string toCurrency)
+    {
         if (fromCurrency == toCurrency)
-        {
-            return amount; // No conversion needed
-        }
+            return 1m;
 
-        // Try direct rate (fromCurrency -> toCurrency)
-        var rate = await _exchangeRateRepository.GetLatestAsync(fromCurrency, toCurrency);
-        
-        if (rate != null)
-        {
-            return amount * rate.Rate * ExchangeMargin;
-        }
+        var directRate = await _exchangeRateRepository.GetLatestAsync(fromCurrency, toCurrency);
+        if (directRate is not null && directRate.Rate > 0m)
+            return directRate.Rate;
 
-        // Try reverse rate (toCurrency -> fromCurrency) and invert
         var reverseRate = await _exchangeRateRepository.GetLatestAsync(toCurrency, fromCurrency);
-        
-        if (reverseRate != null)
+        if (reverseRate is not null && reverseRate.Rate > 0m)
+            return 1m / reverseRate.Rate;
+
+        if (fromCurrency != "PLN" && toCurrency != "PLN")
         {
-            return amount / reverseRate.Rate * ExchangeMargin;
+            var sourceToPln = await GetRateAsync(fromCurrency, "PLN");
+            var plnToTarget = await GetRateAsync("PLN", toCurrency);
+            return sourceToPln * plnToTarget;
         }
 
-        // No rate found - throw exception
         throw new InvalidOperationException(
-            $"No exchange rate found for conversion from {fromCurrency} to {toCurrency}");
+            $"No exchange rate found for conversion from {fromCurrency} to {toCurrency}.");
     }
 }

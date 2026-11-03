@@ -33,4 +33,6 @@ public sealed class InstrumentEntity
     
     // Relationships
     public ICollection<PositionEntity> Positions { get; set; } = [];
+    public CfdInstrumentSpecificationEntity? CfdSpecification { get; set; }
+    public ICollection<CfdPositionEntity> CfdPositions { get; set; } = [];
 }

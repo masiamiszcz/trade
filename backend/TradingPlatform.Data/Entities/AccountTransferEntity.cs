@@ -9,6 +9,9 @@ public sealed class AccountTransferEntity
     public Guid? ToAccountId { get; set; }
     public decimal Amount { get; set; }
     public string Currency { get; set; } = "USD";
+    public decimal? DestinationAmount { get; set; }
+    public string? DestinationCurrency { get; set; }
+    public decimal? ExchangeRate { get; set; }
     public TransferType TransferType { get; set; }
     public TransferStatus Status { get; set; } = TransferStatus.Pending;
     public string? Title { get; set; }

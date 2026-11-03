@@ -28,6 +28,7 @@ public sealed class AccountEntity
     public AccountEntity? ParentAccount { get; set; }
     public ICollection<AccountEntity> Subaccounts { get; set; } = [];
     public ICollection<PositionEntity> Positions { get; set; } = [];
+    public ICollection<CfdPositionEntity> CfdPositions { get; set; } = [];
     public ICollection<AccountTransferEntity> IncomingTransfers { get; set; } = [];
     public ICollection<AccountTransferEntity> OutgoingTransfers { get; set; } = [];
 }

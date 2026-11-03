@@ -84,6 +84,31 @@ public sealed class SqlCryptoTransactionRepository : ICryptoTransactionRepositor
         return entities.Select(MapToDomain);
     }
 
+    public async Task<IEnumerable<CryptoTransaction>> GetFilteredPageByUserAsync(
+        Guid userId,
+        string? type,
+        string? status,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken = default)
+    {
+        var query = BuildFilteredQuery(userId, type, status);
+        var entities = await query
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .Skip(offset)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+        return entities.Select(MapToDomain);
+    }
+
+    public Task<int> GetCountFilteredByUserAsync(
+        Guid userId,
+        string? type,
+        string? status,
+        CancellationToken cancellationToken = default) =>
+        BuildFilteredQuery(userId, type, status).CountAsync(cancellationToken);
+
     public async Task AddAsync(CryptoTransaction transaction, CancellationToken cancellationToken = default)
     {
         var entity = new CryptoTransactionEntity
@@ -129,6 +154,21 @@ public sealed class SqlCryptoTransactionRepository : ICryptoTransactionRepositor
     public async Task SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private IQueryable<CryptoTransactionEntity> BuildFilteredQuery(
+        Guid userId,
+        string? type,
+        string? status)
+    {
+        var query = _dbContext.CryptoTransactions
+            .Where(x => x.UserId == userId);
+
+        if (!string.IsNullOrWhiteSpace(type))
+            query = query.Where(x => x.Type == type);
+        if (!string.IsNullOrWhiteSpace(status))
+            query = query.Where(x => x.Status == status);
+        return query;
     }
 
     private static CryptoTransaction MapToDomain(CryptoTransactionEntity entity)

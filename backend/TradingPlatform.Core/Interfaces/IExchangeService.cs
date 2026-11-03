@@ -1,3 +1,5 @@
+using TradingPlatform.Core.Models;
+
 namespace TradingPlatform.Core.Interfaces;
 
 /// <summary>
@@ -13,4 +15,10 @@ public interface IExchangeService
     /// <param name="amount">Amount to convert</param>
     /// <returns>Converted amount in target currency</returns>
     Task<decimal> ConvertCurrencyAsync(string fromCurrency, string toCurrency, decimal amount);
+
+    Task<CurrencyConversionQuote> GetQuoteAsync(
+        string fromCurrency,
+        string toCurrency,
+        decimal amount,
+        CancellationToken cancellationToken = default);
 }
