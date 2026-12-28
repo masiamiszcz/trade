@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { httpClient } from '../../services/http/HttpClient';
 import { API_CONFIG } from '../../config/apiConfig';
-import type { AdminRequest } from '../../types/admin';
+import type { AdminRequest, AdminRequestComment } from '../../types/admin';
 
 export const useAdminRequests = () => {
   const [requests, setRequests] = useState<AdminRequest[]>([]);
@@ -92,14 +92,14 @@ export const useAdminRequests = () => {
       setLoading(true);
       setError(null);
 
-      if (!comment || comment.length < 10) {
+      if (comment.trim().length < 10) {
         throw new Error('Reason must be at least 10 characters long');
       }
 
       await httpClient.fetch<AdminRequest>({
         url: API_CONFIG.endpoints.adminRequests.reject(requestId),
         method: 'PATCH',
-        body: JSON.stringify({ comment }),
+        body: JSON.stringify({ reason: comment }),
       });
       // Don't auto-refetch - let component decide what to refetch
     } catch (err) {
@@ -135,12 +135,19 @@ export const useAdminRequests = () => {
     }
   }, []);
 
-  /**
-   * Add comment to request (stub - can be extended later)
-   */
+  const getComments = useCallback(async (requestId: string) => {
+    return await httpClient.fetch<AdminRequestComment[]>({
+      url: API_CONFIG.endpoints.adminRequests.comments(requestId),
+      method: 'GET',
+    });
+  }, []);
+
   const addComment = useCallback(async (requestId: string, text: string) => {
-    console.log(`Comment added to ${requestId}: ${text}`);
-    // Extended later if backend supports it
+    return await httpClient.fetch<AdminRequestComment>({
+      url: API_CONFIG.endpoints.adminRequests.addComment(requestId),
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
   }, []);
 
   const page = currentPage;
@@ -163,6 +170,7 @@ export const useAdminRequests = () => {
     fetchPendingRequests,
     fetchAllRequests,
     getRequestById,
+    getComments,
     addComment,
   };
 };

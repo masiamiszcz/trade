@@ -105,6 +105,19 @@ export interface AdminRequestDto {
   approvedAtUtc?: string | null;
 }
 
+export type AdminRequestCommentKind = 'Discussion' | 'Approval' | 'Rejection';
+
+export interface AdminRequestComment {
+  id: string;
+  adminRequestId: string;
+  authorAdminId: string;
+  authorUserName: string;
+  authorDisplayName: string;
+  text: string;
+  kind: AdminRequestCommentKind;
+  createdAtUtc: string;
+}
+
 // === HEALTH STATUS ===
 export interface HealthStatus {
   status: 'Healthy' | 'Unhealthy';
@@ -117,20 +130,26 @@ export interface HealthStatus {
   };
 }
 
-// === AUDIT LOG ===
-export interface AuditLog {
+export type AuditLogCategory = 'Registration' | 'Administration' | 'User';
+export type AuditLogOutcome = 'Succeeded' | 'Failed' | 'Started' | 'Rejected';
+
+export interface UnifiedAuditLog {
   id: string;
-  adminId: string;
-  adminName?: string;           // ← From old API
-  adminUserName?: string;        // ← From new API
+  category: AuditLogCategory;
   action: string;
-  entityType?: string;           // ← Optional (new API doesn't have this)
-  entityId?: string;             // ← Optional (new API doesn't have this)
-  details?: Record<string, any>;
-  ipAddress: string;
-  createdAt?: string;
-  createdAtUtc?: string;         // ← New API uses this
-  userAgent?: string;            // ← New API has this
+  actorId?: string | null;
+  actorName?: string | null;
+  actorRole: string;
+  outcome: AuditLogOutcome;
+  targetType?: string | null;
+  targetId?: string | null;
+  processId?: string | null;
+  requestId?: string | null;
+  errorCode?: string | null;
+  createdAtUtc: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  details?: string | null;
 }
 
 // === ADMIN USER ===

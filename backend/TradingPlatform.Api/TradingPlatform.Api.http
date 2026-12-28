@@ -43,3 +43,10 @@ Content-Type: application/json
 GET {{TradingPlatform.Api_HostAddress}}/api/cfd/trading/transactions?limit=50&offset=0
 Authorization: Bearer {{token}}
 Accept: application/json
+
+###
+
+### Get filtered unified audit history
+GET {{TradingPlatform.Api_HostAddress}}/api/admin/audit-history?page=1&pageSize=25&category=User&sortBy=createdAtUtc&sortOrder=desc
+Authorization: Bearer {{token}}
+Accept: application/json

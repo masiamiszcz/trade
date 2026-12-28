@@ -6,6 +6,20 @@ using TradingPlatform.Data.Entities;
 
 namespace TradingPlatform.Data.Services;
 
+public sealed record AdminInvitationIssue(
+    Guid Id,
+    string Token,
+    DateTimeOffset ExpiresAtUtc,
+    Guid? ReplacedInvitationId = null);
+
+public sealed class ActiveAdminInvitationException : InvalidOperationException
+{
+    public ActiveAdminInvitationException()
+        : base("An active invitation already exists for this email address.")
+    {
+    }
+}
+
 /// <summary>
 /// Service for managing admin invitation tokens
 /// Handles generation, validation, and tracking of admin invitation links
@@ -24,13 +38,14 @@ public sealed class AdminInvitationService : IAdminInvitationService
     /// Generate invitation token for new admin
     /// Token is valid for 48 hours, one-time use
     /// </summary>
-    public async Task<string> GenerateInvitationAsync(
+    public async Task<AdminInvitationIssue> GenerateInvitationAsync(
         string email,
         string firstName,
         string lastName,
         Guid invitedBy,
         int expiryHours = 48,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool replaceExisting = false)
     {
         if (string.IsNullOrWhiteSpace(email))
             throw new ArgumentException("Email is required", nameof(email));
@@ -40,34 +55,45 @@ public sealed class AdminInvitationService : IAdminInvitationService
             throw new ArgumentException("Last name is required", nameof(lastName));
 
         // Check if invitation already exists for this email
-        var existingInvite = await _repository.GetByEmailAsync(email, cancellationToken);
-        if (existingInvite != null && existingInvite.Status == AdminInvitationStatus.Pending && !IsExpired(existingInvite))
+        var existingInviteResult = await _repository.GetByEmailAsync(email, cancellationToken);
+        var existingInvite = (AdminInvitationEntity?)existingInviteResult;
+        Guid? replacedInvitationId = null;
+        if (existingInvite != null &&
+            existingInvite.Status == AdminInvitationStatus.Pending &&
+            !IsExpired(existingInvite))
         {
-            throw new InvalidOperationException($"Active invitation already exists for {email}");
+            if (!replaceExisting)
+            {
+                throw new ActiveAdminInvitationException();
+            }
+
+            replacedInvitationId = existingInvite.Id;
         }
 
         try
         {
             // Generate cryptographically strong random token
             string token = GenerateRandomToken();
+            var invitationId = Guid.NewGuid();
+            var expiresAtUtc = DateTimeOffset.UtcNow.AddHours(expiryHours);
 
             var invitation = new AdminInvitationEntity
             {
-                Id = Guid.NewGuid(),
+                Id = invitationId,
                 Token = token,
                 Email = email.ToLower(),
                 FirstName = firstName.Trim(),
                 LastName = lastName.Trim(),
                 InvitedBy = invitedBy,
                 CreatedAt = DateTimeOffset.UtcNow,
-                ExpiresAt = DateTimeOffset.UtcNow.AddHours(expiryHours),
+                ExpiresAt = expiresAtUtc,
                 Status = AdminInvitationStatus.Pending
             };
 
             await _repository.AddAsync(invitation, cancellationToken);
             await _repository.SaveChangesAsync(cancellationToken);
 
-            return token;
+            return new AdminInvitationIssue(invitationId, token, expiresAtUtc, replacedInvitationId);
         }
         catch (Exception ex)
         {
@@ -256,14 +282,15 @@ public sealed class AdminInvitationService : IAdminInvitationService
 /// </summary>
 public interface IAdminInvitationService
 {
-    /// <summary>Generate invitation token</summary>
-    Task<string> GenerateInvitationAsync(
+    /// <summary>Generate and persist a new invitation, returning its one-time delivery details.</summary>
+    Task<AdminInvitationIssue> GenerateInvitationAsync(
         string email,
         string firstName,
         string lastName,
         Guid invitedBy,
         int expiryHours = 48,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool replaceExisting = false);
 
     /// <summary>Validate invitation token</summary>
     Task<AdminInvitationEntity> ValidateInvitationAsync(

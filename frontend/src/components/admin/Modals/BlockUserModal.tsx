@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useBlockUser } from '../../../hooks/admin/useBlockUser';
 import './BlockUserModal.css';
 
@@ -9,6 +9,12 @@ interface BlockUserModalProps {
   userName: string;
   isCurrentlyBlocked: boolean;
   onSuccess?: () => void;
+  reason: string;
+  duration: number;
+  isPermanent: boolean;
+  onReasonChange: (value: string) => void;
+  onDurationChange: (value: number) => void;
+  onPermanentChange: (value: boolean) => void;
 }
 
 export const BlockUserModal: React.FC<BlockUserModalProps> = ({
@@ -17,12 +23,15 @@ export const BlockUserModal: React.FC<BlockUserModalProps> = ({
   userId,
   userName,
   isCurrentlyBlocked,
-  onSuccess
+  onSuccess,
+  reason,
+  duration,
+  isPermanent,
+  onReasonChange,
+  onDurationChange,
+  onPermanentChange
 }) => {
   const { blockUser, unblockUser, loading, error } = useBlockUser();
-  const [reason, setReason] = useState('');
-  const [duration, setDuration] = useState(48); // default 48h
-  const [isPermanent, setIsPermanent] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,7 +45,7 @@ export const BlockUserModal: React.FC<BlockUserModalProps> = ({
       // Unblock
       const success = await unblockUser(userId, reason);
       if (success) {
-        setReason('');
+        onReasonChange('');
         onClose();
         onSuccess?.();
       }
@@ -45,9 +54,9 @@ export const BlockUserModal: React.FC<BlockUserModalProps> = ({
       const durationMs = isPermanent ? 0 : duration * 60 * 60 * 1000; // convert hours to ms
       const success = await blockUser(userId, reason, durationMs);
       if (success) {
-        setReason('');
-        setDuration(48);
-        setIsPermanent(false);
+        onReasonChange('');
+        onDurationChange(48);
+        onPermanentChange(false);
         onClose();
         onSuccess?.();
       }
@@ -77,7 +86,7 @@ export const BlockUserModal: React.FC<BlockUserModalProps> = ({
             <textarea
               id="reason"
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => onReasonChange(e.target.value)}
               placeholder={isCurrentlyBlocked ? "Powód odblokowania..." : "Powód blokady..."}
               rows={4}
               disabled={loading}
@@ -91,7 +100,7 @@ export const BlockUserModal: React.FC<BlockUserModalProps> = ({
                   <input
                     type="checkbox"
                     checked={isPermanent}
-                    onChange={(e) => setIsPermanent(e.target.checked)}
+                    onChange={(e) => onPermanentChange(e.target.checked)}
                     disabled={loading}
                   />
                   Blokada permanentna (bez ograniczenia czasowego)
@@ -105,7 +114,7 @@ export const BlockUserModal: React.FC<BlockUserModalProps> = ({
                     type="number"
                     id="duration"
                     value={duration}
-                    onChange={(e) => setDuration(Math.max(1, parseInt(e.target.value) || 1))}
+                    onChange={(e) => onDurationChange(Math.max(1, parseInt(e.target.value) || 1))}
                     min="1"
                     max="8760"
                     placeholder="Domyślnie 48h"

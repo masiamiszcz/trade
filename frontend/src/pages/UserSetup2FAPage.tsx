@@ -8,7 +8,6 @@ import { QRCodeDisplay, BackupCodesModal, TwoFactorInput } from '../components/s
 interface LocationState {
   qrCodeDataUrl: string;
   manualKey: string;
-  backupCodes: string[];
   message: string;
 }
 

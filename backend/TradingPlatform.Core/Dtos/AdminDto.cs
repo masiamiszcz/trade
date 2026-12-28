@@ -1,3 +1,5 @@
+using TradingPlatform.Core.Enums;
+
 namespace TradingPlatform.Core.Dtos;
 
 
@@ -50,12 +52,16 @@ public sealed record RejectRequestRequest(
 /// </summary>
 public sealed record AuditLogDto(
     Guid Id,
-    Guid AdminId,
+    Guid UserId,
     string Action,
+    AuditOutcome Outcome,
     string? EntityType,
     Guid? EntityId,
+    Guid ProcessId,
+    string? ErrorCode,
     string Details,
-    string IpAddress,
+    string? IpAddress,
+    string? UserAgent,
     DateTimeOffset CreatedAtUtc);
 
 // UserListItemDto moved to UserListItemDto.cs
@@ -69,7 +75,12 @@ public sealed record AdminAuditLogDto(
     Guid AdminId,
     string AdminUserName,
     string Action,
-    string IpAddress,
-    string UserAgent,
+    string? IpAddress,
+    string? UserAgent,
     DateTimeOffset CreatedAtUtc,
-    string? Details);
+    string? Details,
+    AuditOutcome Outcome = AuditOutcome.Succeeded,
+    string? TargetType = null,
+    Guid? TargetId = null,
+    Guid? RequestId = null,
+    string? ErrorCode = null);

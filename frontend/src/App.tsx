@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { MainLayout } from './layout/MainLayout';
 import { LoginPage } from './pages/LoginPage';
 import { UserRegisterPage } from './pages/UserRegisterPage';
+import { UserConfirmEmailPage } from './pages/UserConfirmEmailPage';
 import { UserSetup2FAPage } from './pages/UserSetup2FAPage';
 import { UserVerify2FAPage } from './pages/UserVerify2FAPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -53,11 +54,13 @@ const App: React.FC = () => {
         {/* Legacy routes (keep for backwards compatibility) */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<UserRegisterPage />} />
+        <Route path="/register/verify-email" element={<UserConfirmEmailPage />} />
         <Route path="/register/2fa-setup" element={<UserSetup2FAPage />} />
 
         {/* User auth routes (new 2FA flow) - aliases */}
         <Route path="/user/login" element={<LoginPage />} />
         <Route path="/user/register" element={<UserRegisterPage />} />
+        <Route path="/user/register/verify-email" element={<UserConfirmEmailPage />} />
         <Route path="/user/register/2fa-setup" element={<UserSetup2FAPage />} />
         <Route path="/user/verify-2fa" element={<UserVerify2FAPage />} />
 
@@ -71,7 +74,7 @@ const App: React.FC = () => {
           )}
         />
 
-        {/* Account Page - Konto i Transakcje */}
+        {/* Account Security */}
         <Route
           path="/dashboard/account"
           element={requireAuth(

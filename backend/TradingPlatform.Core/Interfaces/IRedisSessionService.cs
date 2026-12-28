@@ -29,12 +29,12 @@ public interface IRedisSessionService
         int timeoutSeconds,
         CancellationToken ct = default);
 
-    /// <summary>Create temporary 2FA session with TOTP secret, password, and backup codes</summary>
+    /// <summary>Create temporary 2FA session with TOTP secret, password hash, and backup codes</summary>
     /// <param name="sessionId">Unique session identifier</param>
     /// <param name="userId">User ID associated with session</param>
     /// <param name="totpSecret">Unencrypted TOTP secret (generated fresh)</param>
     /// <param name="timeoutSeconds">Session TTL in seconds (typically 600 = 10 min)</param>
-    /// <param name="password">User password (plaintext, hashed upon account creation)</param>
+    /// <param name="passwordHash">Hashed user password for the temporary registration session</param>
     /// <param name="backupCodes">Generated backup codes for 2FA recovery</param>
     /// <param name="ct">Cancellation token</param>
     /// <returns>True if created successfully</returns>
@@ -43,7 +43,7 @@ public interface IRedisSessionService
         string userId,
         string totpSecret,
         int timeoutSeconds,
-        string? password = null,
+        string? passwordHash = null,
         List<string>? backupCodes = null,
         CancellationToken ct = default);
 
@@ -122,16 +122,25 @@ public interface IRedisSessionService
     Task<bool> ResetCounterAsync(
         string key,
         CancellationToken ct = default);
+
+    Task<bool> RevokeTokenAsync(
+        string tokenId,
+        DateTimeOffset expiresAt,
+        CancellationToken ct = default);
+
+    Task<bool> IsTokenRevokedAsync(
+        string tokenId,
+        CancellationToken ct = default);
 }
 
 /// <summary>
 /// Data stored in Redis for a single 2FA session
 /// Used during registration step 2 and login step 2 (2FA verification)
 /// 
-/// ⚠️ NOTE: Contains plaintext password for Step 2 account creation
+/// PasswordHash is produced by ASP.NET Core's PasswordHasher before it is stored in Redis.
 /// This is secure because:
 /// 1. Stored ONLY in Redis (memory)
-/// 2. Password is hashed immediately upon account creation
+/// 2. The password cannot be decrypted from the stored hash
 /// 3. Session expires after 10 minutes
 /// 4. Not persisted to disk
 /// </summary>
@@ -140,5 +149,5 @@ public sealed record TwoFASessionData(
     string TotpSecret,
     DateTime CreatedAt,
     DateTime ExpiresAt,
-    string? Password = null,
+    string? PasswordHash = null,
     List<string>? BackupCodes = null);

@@ -323,8 +323,10 @@ namespace TradingPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<int>("Action")
-                        .HasColumnType("int");
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.Property<Guid>("AdminId")
                         .HasColumnType("uniqueidentifier");
@@ -333,12 +335,28 @@ namespace TradingPlatform.Data.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<string>("Details")
-                        .HasMaxLength(1000)
-                        .HasColumnType("nvarchar(1000)");
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.Property<string>("IpAddress")
                         .HasMaxLength(45)
                         .HasColumnType("nvarchar(45)");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("TargetId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TargetType")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.Property<string>("UserAgent")
                         .HasMaxLength(1000)
@@ -351,6 +369,10 @@ namespace TradingPlatform.Data.Migrations
                     b.HasIndex("AdminId");
 
                     b.HasIndex("CreatedAt");
+
+                    b.HasIndex("RequestId");
+
+                    b.HasIndex("TargetType", "TargetId");
 
                     b.ToTable("AdminAuditLogs", (string)null);
                 });
@@ -440,59 +462,41 @@ namespace TradingPlatform.Data.Migrations
                     b.ToTable("AdminInvitations", (string)null);
                 });
 
-            modelBuilder.Entity("TradingPlatform.Data.Entities.AdminRegistrationLogEntity", b =>
+            modelBuilder.Entity("TradingPlatform.Data.Entities.AdminRequestCommentEntity", b =>
                 {
                     b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AdminRequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AuthorAdminId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("uniqueidentifier");
+                        .HasColumnType("datetimeoffset")
+                        .HasDefaultValueSql("SYSDATETIMEOFFSET()");
 
-                    b.Property<int>("Action")
-                        .HasColumnType("int");
-
-                    b.Property<Guid?>("AdminId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<DateTimeOffset>("CreatedAt")
-                        .HasColumnType("datetimeoffset");
-
-                    b.Property<string>("Details")
-                        .HasMaxLength(1000)
-                        .HasColumnType("nvarchar(1000)");
-
-                    b.Property<string>("Email")
+                    b.Property<string>("Kind")
                         .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
-                    b.Property<string>("ErrorMessage")
-                        .HasMaxLength(500)
-                        .HasColumnType("nvarchar(500)");
-
-                    b.Property<Guid>("InvitationId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("IpAddress")
-                        .HasMaxLength(45)
-                        .HasColumnType("nvarchar(45)");
-
-                    b.Property<int>("Status")
-                        .HasColumnType("int");
-
-                    b.Property<string>("UserAgent")
-                        .HasMaxLength(1000)
-                        .HasColumnType("nvarchar(1000)");
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AdminId");
+                    b.HasIndex("AuthorAdminId")
+                        .HasDatabaseName("IX_AdminRequestComments_AuthorAdminId");
 
-                    b.HasIndex("CreatedAt");
+                    b.HasIndex("AdminRequestId", "CreatedAtUtc", "Id")
+                        .HasDatabaseName("IX_AdminRequestComments_Request_CreatedAt_Id");
 
-                    b.HasIndex("Email");
-
-                    b.HasIndex("InvitationId");
-
-                    b.ToTable("AdminRegistrationLogs", (string)null);
+                    b.ToTable("AdminRequestComments", (string)null);
                 });
 
             modelBuilder.Entity("TradingPlatform.Data.Entities.AdminRequestEntity", b =>
@@ -601,9 +605,6 @@ namespace TradingPlatform.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
-                    b.Property<Guid>("AdminId")
-                        .HasColumnType("uniqueidentifier");
-
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("datetimeoffset")
@@ -620,18 +621,31 @@ namespace TradingPlatform.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<string>("IpAddress")
-                        .IsRequired()
                         .HasMaxLength(45)
                         .HasColumnType("nvarchar(45)");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
 
                     b.HasIndex("Action")
                         .HasDatabaseName("IX_AuditLog_Action");
-
-                    b.HasIndex("AdminId")
-                        .HasDatabaseName("IX_AuditLog_AdminId");
 
                     b.HasIndex("CreatedAtUtc")
                         .HasDatabaseName("IX_AuditLog_CreatedAtUtc");
@@ -639,8 +653,11 @@ namespace TradingPlatform.Data.Migrations
                     b.HasIndex("EntityType")
                         .HasDatabaseName("IX_AuditLog_EntityType");
 
-                    b.HasIndex("AdminId", "CreatedAtUtc")
-                        .HasDatabaseName("IX_AuditLog_AdminId_CreatedAtUtc");
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("IX_AuditLog_UserId");
+
+                    b.HasIndex("UserId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_AuditLog_UserId_CreatedAtUtc");
 
                     b.HasIndex("EntityType", "EntityId", "CreatedAtUtc")
                         .HasDatabaseName("IX_AuditLog_Entity_CreatedAtUtc");
@@ -1308,6 +1325,65 @@ namespace TradingPlatform.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.RegistrationLogEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Details")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("IpAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("nvarchar(45)");
+
+                    b.Property<string>("LegacyErrorMessage")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("ErrorMessage");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SubjectIdentifierHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("ProcessId");
+
+                    b.HasIndex("SubjectIdentifierHash");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("RegistrationsLogs", (string)null);
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.UserEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1465,7 +1541,7 @@ namespace TradingPlatform.Data.Migrations
                     b.HasOne("TradingPlatform.Data.Entities.UserEntity", null)
                         .WithMany()
                         .HasForeignKey("AdminId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 
@@ -1494,6 +1570,25 @@ namespace TradingPlatform.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.AdminRequestCommentEntity", b =>
+                {
+                    b.HasOne("TradingPlatform.Data.Entities.AdminRequestEntity", "Request")
+                        .WithMany("Comments")
+                        .HasForeignKey("AdminRequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", "AuthorAdmin")
+                        .WithMany()
+                        .HasForeignKey("AuthorAdminId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.Navigation("AuthorAdmin");
+
+                    b.Navigation("Request");
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.AdminRequestEntity", b =>
                 {
                     b.HasOne("TradingPlatform.Data.Entities.UserEntity", "ApprovedByAdmin")
@@ -1514,13 +1609,13 @@ namespace TradingPlatform.Data.Migrations
 
             modelBuilder.Entity("TradingPlatform.Data.Entities.AuditLogEntity", b =>
                 {
-                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", "Admin")
+                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", "User")
                         .WithMany()
-                        .HasForeignKey("AdminId")
-                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.Navigation("Admin");
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("TradingPlatform.Data.Entities.CfdChartViewEntity", b =>
@@ -1659,6 +1754,14 @@ namespace TradingPlatform.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("TradingPlatform.Data.Entities.RegistrationLogEntity", b =>
+                {
+                    b.HasOne("TradingPlatform.Data.Entities.UserEntity", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
             modelBuilder.Entity("TradingPlatform.Data.Entities.AccountEntity", b =>
                 {
                     b.Navigation("CfdPositions");
@@ -1670,6 +1773,11 @@ namespace TradingPlatform.Data.Migrations
                     b.Navigation("Positions");
 
                     b.Navigation("Subaccounts");
+                });
+
+            modelBuilder.Entity("TradingPlatform.Data.Entities.AdminRequestEntity", b =>
+                {
+                    b.Navigation("Comments");
                 });
 
             modelBuilder.Entity("TradingPlatform.Data.Entities.CfdPositionEntity", b =>

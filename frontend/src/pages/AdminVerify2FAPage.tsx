@@ -125,6 +125,7 @@ export const AdminVerify2FAPage: React.FC = () => {
           isLoading={loading}
           error={error ? '' : undefined}
           label="6-cyfrowy kod z Authenticator'a lub kod zapasowy"
+          allowBackupCode
         />
 
         <div className="info-box">

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { authService } from '../services/AuthenticationService';
-import { useAuth } from '../hooks/useAuth';
 import { validateRegisterForm } from '../utils/validators';
 import { UserRegisterInitialRequest } from '../types/userAuth';
 import { CustomSelect, SelectOption } from '../components/CustomSelect';
@@ -9,9 +8,6 @@ import './RegisterPage.css';
 
 
 export const RegisterPage: React.FC = () => {
-  const auth = useAuth();
-  const navigate = useNavigate();
-
   const currencyOptions: SelectOption[] = [
     { value: 'PLN', label: 'PLN (Polski Złoty)' },
     { value: 'EUR', label: 'EUR (Euro)' },
@@ -69,34 +65,11 @@ export const RegisterPage: React.FC = () => {
     }
 
     setLoading(true);
-    console.log('🔵 RegisterPage: Button clicked, form submitted');
-    console.log('📤 RegisterPage: Sending registration request:', formData);
-
     try {
-      console.log('⏳ RegisterPage: Waiting for API response...');
       const response = await authService.userRegisterInitial(formData);
-
-      console.log('✅ RegisterPage: API response received:', response);
-      console.log('🔐 RegisterPage: Response contains - token:', !!response.token, ', sessionId:', !!response.sessionId);
-      console.log('📋 RegisterPage: Response contains - qrCodeDataUrl:', !!response.qrCodeDataUrl, ', manualKey:', !!response.manualKey);
-
-      // Store temp session data in context + navigate to 2FA setup
-      console.log('💾 RegisterPage: Storing temp session in context');
-      auth.setTempSession(response.token, response.sessionId);
-
-      console.log('🚀 RegisterPage: Navigating to /register/2fa-setup');
-      navigate('/register/2fa-setup', {
-        state: {
-          qrCodeDataUrl: response.qrCodeDataUrl,
-          manualKey: response.manualKey,
-          backupCodes: response.backupCodes,
-          message: response.message,
-        },
-        replace: true,
-      });
-      console.log('✨ RegisterPage: Navigation triggered!');
+      setSuccessMessage(response.message);
+      setFormData((current) => ({ ...current, password: '' }));
     } catch (error) {
-      console.error('❌ RegisterPage: Error occurred:', error);
       const message = error instanceof Error ? error.message : 'Błąd podczas rejestracji';
       const lowerMessage = message.toLowerCase();
 
@@ -107,6 +80,7 @@ export const RegisterPage: React.FC = () => {
       } else {
         setErrorMessage(message);
       }
+    } finally {
       setLoading(false);
     }
   };

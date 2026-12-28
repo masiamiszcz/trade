@@ -19,7 +19,7 @@ public sealed class AccountActivityServiceTests
     [Fact]
     public async Task DepositAsync_UpdatesBalanceAndAddsHistoryEntryAtomically()
     {
-        var (service, unitOfWork, accountRepository, activityRepository, _, _) = CreateService();
+        var (service, unitOfWork, accountRepository, activityRepository, _, _, auditService) = CreateService();
         var account = CreateAccount(SourceAccountId, "USD", 100m);
         Account? updatedAccount = null;
         AccountActivity? addedActivity = null;
@@ -41,13 +41,23 @@ public sealed class AccountActivityServiceTests
         Assert.Equal(25m, addedActivity!.Amount);
         Assert.Equal(125m, addedActivity.BalanceAfter);
         Assert.Equal("Deposit", addedActivity.ActivityType);
+        auditService.Verify(
+            x => x.LogUserActionAsync(
+                It.Is<UserAuditEvent>(audit =>
+                    audit.UserId == UserId
+                    && audit.Action == "AccountDepositCompleted"
+                    && audit.Outcome == AuditOutcome.Succeeded
+                    && audit.EntityType == "AccountTransfer"
+                    && audit.EntityId == addedActivity.ReferenceId),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         unitOfWork.Verify(x => x.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
     public async Task WithdrawAsync_RejectsInsufficientBalanceWithoutWritingHistory()
     {
-        var (service, unitOfWork, accountRepository, activityRepository, _, _) = CreateService();
+        var (service, unitOfWork, accountRepository, activityRepository, _, _, auditService) = CreateService();
         var account = CreateAccount(SourceAccountId, "USD", 10m);
 
         unitOfWork.SetupGet(x => x.Accounts).Returns(accountRepository.Object);
@@ -58,6 +68,15 @@ public sealed class AccountActivityServiceTests
 
         Assert.False(result.IsSuccess);
         Assert.Equal("InsufficientFunds", result.ErrorCode);
+        auditService.Verify(
+            x => x.LogUserActionAsync(
+                It.Is<UserAuditEvent>(audit =>
+                    audit.UserId == UserId
+                    && audit.Action == "AccountWithdrawalFailed"
+                    && audit.Outcome == AuditOutcome.Failed
+                    && audit.ErrorCode == "INSUFFICIENTFUNDS"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         activityRepository.Verify(
             x => x.AddAsync(It.IsAny<AccountActivity>(), It.IsAny<CancellationToken>()), Times.Never);
         unitOfWork.Verify(x => x.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
@@ -67,7 +86,8 @@ public sealed class AccountActivityServiceTests
     [Fact]
     public async Task TransferAsync_ConvertsCurrencyAndWritesBothSidesOfLedger()
     {
-        var (service, unitOfWork, accountRepository, activityRepository, transferRepository, exchange) = CreateService();
+        var (service, unitOfWork, accountRepository, activityRepository, transferRepository, exchange, auditService) =
+            CreateService();
         var source = CreateAccount(SourceAccountId, "USD", 1_000m);
         var destination = CreateAccount(DestinationAccountId, "EUR", 10m);
         var updatedAccounts = new List<Account>();
@@ -107,6 +127,16 @@ public sealed class AccountActivityServiceTests
         Assert.Equal(100m, updatedAccounts[1].AvailableBalance);
         Assert.Equal(new[] { -100m, 90m }, activities.Select(activity => activity.Amount));
         Assert.Equal(new[] { "TransferOut", "TransferIn" }, activities.Select(activity => activity.ActivityType));
+        auditService.Verify(
+            x => x.LogUserActionAsync(
+                It.Is<UserAuditEvent>(audit =>
+                    audit.UserId == UserId
+                    && audit.Action == "AccountTransferCompleted"
+                    && audit.Outcome == AuditOutcome.Succeeded
+                    && audit.EntityType == "AccountTransfer"
+                    && audit.EntityId == activities[0].ReferenceId),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         unitOfWork.Verify(x => x.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -116,13 +146,15 @@ public sealed class AccountActivityServiceTests
         Mock<IAccountRepository> Accounts,
         Mock<IAccountActivityRepository> Activities,
         Mock<IAccountTransferRepository> Transfers,
-        Mock<IExchangeService> Exchange) CreateService()
+        Mock<IExchangeService> Exchange,
+        Mock<IAuditService> AuditService) CreateService()
     {
         var unitOfWork = new Mock<IUnitOfWork>();
         var accounts = new Mock<IAccountRepository>();
         var activities = new Mock<IAccountActivityRepository>();
         var transfers = new Mock<IAccountTransferRepository>();
         var exchange = new Mock<IExchangeService>();
+        var auditService = new Mock<IAuditService>();
 
         unitOfWork.SetupGet(x => x.Accounts).Returns(accounts.Object);
         unitOfWork.SetupGet(x => x.AccountActivities).Returns(activities.Object);
@@ -133,18 +165,22 @@ public sealed class AccountActivityServiceTests
             .Returns(Task.CompletedTask);
         unitOfWork.Setup(x => x.RollbackAsync(It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
+        auditService.Setup(x => x.LogUserActionAsync(It.IsAny<UserAuditEvent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
 
         return (
             new AccountActivityService(
                 unitOfWork.Object,
                 exchange.Object,
+                auditService.Object,
                 new FixedTimeProvider(Now),
                 NullLogger<AccountActivityService>.Instance),
             unitOfWork,
             accounts,
             activities,
             transfers,
-            exchange);
+            exchange,
+            auditService);
     }
 
     private static Account CreateAccount(Guid accountId, string currency, decimal balance) =>

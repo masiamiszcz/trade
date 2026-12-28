@@ -79,27 +79,24 @@ public sealed class AdminInvitationEntityConfiguration : IEntityTypeConfiguratio
 /// <summary>
 /// Entity Framework configuration for admin registration logs
 /// </summary>
-public sealed class AdminRegistrationLogEntityConfiguration : IEntityTypeConfiguration<AdminRegistrationLogEntity>
+public sealed class RegistrationLogEntityConfiguration : IEntityTypeConfiguration<RegistrationLogEntity>
 {
-    public void Configure(EntityTypeBuilder<AdminRegistrationLogEntity> builder)
+    public void Configure(EntityTypeBuilder<RegistrationLogEntity> builder)
     {
-        builder.ToTable("AdminRegistrationLogs");
+        builder.ToTable("RegistrationsLogs");
 
         builder.HasKey(x => x.Id);
 
-        builder.Property(x => x.InvitationId);
-
-        builder.Property(x => x.AdminId);
-
-        builder.Property(x => x.Email)
-            .HasMaxLength(200)
-            .IsRequired();
+        builder.Property(x => x.Id).ValueGeneratedNever();
+        builder.Property(x => x.UserId);
+        builder.Property(x => x.ProcessId).IsRequired();
+        builder.Property(x => x.SubjectIdentifierHash).HasMaxLength(64);
 
         builder.Property(x => x.Action)
-            .HasConversion<int>()
+            .HasMaxLength(100)
             .IsRequired();
 
-        builder.Property(x => x.Status)
+        builder.Property(x => x.Outcome)
             .HasConversion<int>()
             .IsRequired();
 
@@ -109,26 +106,31 @@ public sealed class AdminRegistrationLogEntityConfiguration : IEntityTypeConfigu
         builder.Property(x => x.UserAgent)
             .HasMaxLength(1000);
 
-        builder.Property(x => x.ErrorMessage)
+        builder.Property(x => x.ErrorCode)
+            .HasMaxLength(100);
+
+        builder.Property(x => x.LegacyErrorMessage)
+            .HasColumnName("ErrorMessage")
             .HasMaxLength(500);
 
         builder.Property(x => x.CreatedAt)
             .IsRequired();
 
         builder.Property(x => x.Details)
-            .HasMaxLength(1000);
+            .HasColumnType("nvarchar(max)");
 
-        // Indexes for queries
-        builder.HasIndex(x => x.InvitationId);
-        builder.HasIndex(x => x.AdminId);
-        builder.HasIndex(x => x.Email);
+        builder.HasIndex(x => x.UserId);
+        builder.HasIndex(x => x.ProcessId);
+        builder.HasIndex(x => x.SubjectIdentifierHash);
         builder.HasIndex(x => x.CreatedAt);
+
+        builder.HasOne<UserEntity>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 
-/// <summary>
-/// Entity Framework configuration for admin audit logs
-/// </summary>
 public sealed class AdminAuditLogEntityConfiguration : IEntityTypeConfiguration<AdminAuditLogEntity>
 {
     public void Configure(EntityTypeBuilder<AdminAuditLogEntity> builder)
@@ -141,8 +143,22 @@ public sealed class AdminAuditLogEntityConfiguration : IEntityTypeConfiguration<
             .IsRequired();
 
         builder.Property(x => x.Action)
+            .HasMaxLength(100)
+            .IsRequired();
+
+        builder.Property(x => x.Outcome)
             .HasConversion<int>()
             .IsRequired();
+
+        builder.Property(x => x.TargetType)
+            .HasMaxLength(100);
+
+        builder.Property(x => x.TargetId);
+
+        builder.Property(x => x.RequestId);
+
+        builder.Property(x => x.ErrorCode)
+            .HasMaxLength(100);
 
         builder.Property(x => x.IpAddress)
             .HasMaxLength(45); // IPv6 max length
@@ -154,18 +170,20 @@ public sealed class AdminAuditLogEntityConfiguration : IEntityTypeConfiguration<
             .IsRequired();
 
         builder.Property(x => x.Details)
-            .HasMaxLength(1000);
+            .HasColumnType("nvarchar(max)");
 
         // FK to Users
         builder.HasOne<UserEntity>()
             .WithMany()
             .HasForeignKey(x => x.AdminId)
-            .OnDelete(DeleteBehavior.Cascade);
+            .OnDelete(DeleteBehavior.Restrict);
 
         // Indexes for queries
         builder.HasIndex(x => x.AdminId);
         builder.HasIndex(x => x.CreatedAt);
         builder.HasIndex(x => x.Action);
+        builder.HasIndex(x => x.RequestId);
+        builder.HasIndex(x => new { x.TargetType, x.TargetId });
     }
 }
 

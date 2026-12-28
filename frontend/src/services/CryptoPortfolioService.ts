@@ -72,6 +72,9 @@ class CryptoPortfolioService {
       if (errorCode === 'PriceUnavailable') {
         return new Error('Cena rynkowa niedostępna. Spróbuj ponownie za kilka sekund.');
       }
+      if (errorCode === 'PriceStale') {
+        return new Error('Cena rynkowa jest nieaktualna. Poczekaj na świeże notowanie i spróbuj ponownie.');
+      }
       if (errorCode === 'PriceTolerance') {
         return new Error('Różnica ceny > 0.01%. Cena zmieniła się zbyt znacznie. Spróbuj ponownie.');
       }

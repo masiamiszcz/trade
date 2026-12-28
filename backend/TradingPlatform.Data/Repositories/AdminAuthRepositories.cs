@@ -156,6 +156,30 @@ public sealed class AdminAuthRepository : IAdminAuthRepository
         await _context.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task<bool> TryUpdateAdminTwoFactorAsync(
+        Guid adminId,
+        string expectedSecret,
+        string expectedBackupCodes,
+        string updatedSecret,
+        string updatedBackupCodes,
+        CancellationToken cancellationToken = default)
+    {
+        var updatedCount = await _context.Users
+            .Where(admin => admin.Id == adminId
+                && admin.Role == UserRole.Admin
+                && admin.Status == UserStatus.Active
+                && admin.TwoFactorEnabled
+                && admin.TwoFactorSecret == expectedSecret
+                && (admin.BackupCodes == expectedBackupCodes
+                    || (expectedBackupCodes == string.Empty && admin.BackupCodes == null)))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(admin => admin.TwoFactorSecret, updatedSecret)
+                .SetProperty(admin => admin.BackupCodes, updatedBackupCodes),
+                cancellationToken);
+
+        return updatedCount == 1;
+    }
+
     // COMMENTED OUT: LastLoginAttemptUtc not needed for current features
     // May use in future for notification system or brute-force detection
     // public async Task UpdateLastLoginAttemptAsync(Guid adminId, CancellationToken cancellationToken = default)
@@ -272,79 +296,3 @@ public sealed class AdminInvitationRepository : IAdminInvitationRepository
     }
 }
 
-/// <summary>
-/// Repository for admin registration logs
-/// </summary>
-public sealed class AdminRegistrationLogRepository : IAdminRegistrationLogRepository
-{
-    private readonly TradingPlatformDbContext _context;
-
-    public AdminRegistrationLogRepository(TradingPlatformDbContext context)
-    {
-        _context = context ?? throw new ArgumentNullException(nameof(context));
-    }
-
-    public async Task AddAsync(dynamic log, CancellationToken cancellationToken = default)
-    {
-        _context.AdminRegistrationLogs.Add((AdminRegistrationLogEntity)log);
-        await Task.CompletedTask;
-    }
-
-    public async Task SaveChangesAsync(CancellationToken cancellationToken = default)
-    {
-        await _context.SaveChangesAsync(cancellationToken);
-    }
-}
-
-/// <summary>
-/// Repository for admin audit logs
-/// </summary>
-public sealed class AdminAuditLogRepository : IAdminAuditLogRepository
-{
-    private readonly TradingPlatformDbContext _context;
-
-    public AdminAuditLogRepository(TradingPlatformDbContext context)
-    {
-        _context = context ?? throw new ArgumentNullException(nameof(context));
-    }
-
-    public async Task<IEnumerable<dynamic>> GetAllAsync(CancellationToken cancellationToken = default)
-    {
-        var results = await _context.AdminAuditLogs
-            .OrderByDescending(x => x.CreatedAt)
-            .ToListAsync(cancellationToken);
-        return results.Cast<dynamic>().ToList();
-    }
-
-    public async Task<IEnumerable<dynamic>> GetByAdminIdAsync(Guid adminId, CancellationToken cancellationToken = default)
-    {
-        var results = await _context.AdminAuditLogs
-            .Where(x => x.AdminId == adminId)
-            .OrderByDescending(x => x.CreatedAt)
-            .ToListAsync(cancellationToken);
-        return results.Cast<dynamic>().ToList();
-    }
-
-    public async Task<IEnumerable<dynamic>> GetRecentAsync(int count = 50, CancellationToken cancellationToken = default)
-    {
-        var results = await _context.AdminAuditLogs
-            .OrderByDescending(x => x.CreatedAt)
-            .Take(count)
-            .ToListAsync(cancellationToken);
-        return results.Cast<dynamic>().ToList();
-    }
-
-    public async Task AddAsync(dynamic log, CancellationToken cancellationToken = default)
-    {
-        if (log is AdminAuditLogEntity entity)
-        {
-            _context.AdminAuditLogs.Add(entity);
-        }
-        await Task.CompletedTask;
-    }
-
-    public async Task SaveChangesAsync(CancellationToken cancellationToken = default)
-    {
-        await _context.SaveChangesAsync(cancellationToken);
-    }
-}

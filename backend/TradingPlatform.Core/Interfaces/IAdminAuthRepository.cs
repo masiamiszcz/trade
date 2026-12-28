@@ -37,6 +37,14 @@ public interface IAdminAuthRepository
     /// <summary>Update backup codes after using one</summary>
     Task UpdateAdminBackupCodesAsync(Guid adminId, string backupCodesJson, CancellationToken cancellationToken = default);
 
+    Task<bool> TryUpdateAdminTwoFactorAsync(
+        Guid adminId,
+        string expectedSecret,
+        string expectedBackupCodes,
+        string updatedSecret,
+        string updatedBackupCodes,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Update last login attempt timestamp</summary>
     /// COMMENTED OUT: Not needed for current features - may use for notification system or brute-force detection
     // Task UpdateLastLoginAttemptAsync(Guid adminId, CancellationToken cancellationToken = default);
@@ -74,14 +82,3 @@ public interface IAdminAuthRepository
         Task SaveChangesAsync(CancellationToken cancellationToken = default);
     }
 
-    /// <summary>
-    /// Repository for admin registration log
-    /// </summary>
-    public interface IAdminRegistrationLogRepository
-    {
-        /// <summary>Add registration log entry</summary>
-        Task AddAsync(dynamic log, CancellationToken cancellationToken = default);
-
-        /// <summary>Save changes</summary>
-        Task SaveChangesAsync(CancellationToken cancellationToken = default);
-    }

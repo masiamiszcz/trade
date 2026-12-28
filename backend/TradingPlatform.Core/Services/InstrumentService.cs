@@ -15,6 +15,8 @@ public sealed class InstrumentService : IInstrumentService
     private readonly IInstrumentRepository _instrumentRepository;
     private readonly IAdminRequestRepository _adminRequestRepository;
     private readonly IApprovalService _approvalService;
+    private readonly IAuditService _auditService;
+    private readonly ITransactionManager _transactionManager;
     private readonly IMapper _mapper;
     private readonly ILogger<InstrumentService> _logger;
 
@@ -22,12 +24,16 @@ public sealed class InstrumentService : IInstrumentService
         IInstrumentRepository instrumentRepository,
         IAdminRequestRepository adminRequestRepository,
         IApprovalService approvalService,
+        IAuditService auditService,
+        ITransactionManager transactionManager,
         IMapper mapper,
         ILogger<InstrumentService> logger)
     {
         _instrumentRepository = instrumentRepository;
         _adminRequestRepository = adminRequestRepository;
         _approvalService = approvalService;
+        _auditService = auditService;
+        _transactionManager = transactionManager;
         _mapper = mapper;
         _logger = logger;
     }
@@ -103,9 +109,6 @@ public sealed class InstrumentService : IInstrumentService
         if (!Enum.TryParse<AccountPillar>(request.Pillar, true, out var pillar))
             throw new ArgumentException($"Invalid pillar: {request.Pillar}");
 
-        // Generate ID upfront (will be used in AdminRequest and later in actual creation)
-        var instrumentId = Guid.NewGuid();
-
         // Prepare payload
         var payloadJson = JsonSerializer.Serialize(new
         {
@@ -123,7 +126,7 @@ public sealed class InstrumentService : IInstrumentService
 
         // Delegate to ApprovalService to create the request
         // This handles idempotency and audit logging
-        await _approvalService.CreateRequestAsync(
+        var approvalRequest = await _approvalService.CreateRequestAsync(
             entityType: "Instrument",
             entityId: null,
             action: AdminRequestActionType.Create,
@@ -132,10 +135,13 @@ public sealed class InstrumentService : IInstrumentService
             payloadJson: payloadJson,
             cancellationToken: cancellationToken);
 
-        _logger.LogInformation("Create request created for new instrument {InstrumentId}", instrumentId);
+        if (approvalRequest.Id == Guid.Empty)
+            throw new InvalidOperationException("The instrument creation request returned an empty ID.");
+
+        _logger.LogInformation("Create request created for new instrument {InstrumentId}", approvalRequest.Id);
 
         return new InstrumentDto(
-            Id: instrumentId,
+            Id: approvalRequest.Id,
             Symbol: request.Symbol.ToUpper(),
             Name: request.Name,
             Description: request.Description ?? string.Empty,
@@ -168,32 +174,58 @@ public sealed class InstrumentService : IInstrumentService
         if (string.IsNullOrWhiteSpace(instrument.Description))
             throw new InvalidOperationException("Instrument description is required before requesting approval.");
 
-        // Delegate to ApprovalService to create the request
-        // This handles idempotency and audit logging
-        var payloadJson = JsonSerializer.Serialize(new { }); // RequestApproval has no business data
-        
-        await _approvalService.CreateRequestAsync(
-            entityType: "Instrument",
-            entityId: id,
-            action: AdminRequestActionType.RequestApproval,
-            requestedByAdminId: adminId,
-            reason: $"Requested approval by admin {adminId}",
-            payloadJson: payloadJson,
-            cancellationToken: cancellationToken);
-
-        // Update instrument status to PendingApproval
-        var updated = instrument with
+        var transactionStarted = false;
+        try
         {
-            Status = InstrumentStatus.PendingApproval,
-            ModifiedBy = adminId,
-            ModifiedAtUtc = DateTimeOffset.UtcNow
-        };
+            await _transactionManager.BeginTransactionAsync(cancellationToken);
+            transactionStarted = true;
 
-        await _instrumentRepository.UpdateAsync(updated, cancellationToken);
-        await _instrumentRepository.SaveChangesAsync(cancellationToken);
+            // Delegate to ApprovalService to create the request
+            // This handles idempotency and audit logging
+            var payloadJson = JsonSerializer.Serialize(new { });
 
-        _logger.LogInformation("Approval request created for instrument {InstrumentId}", id);
-        return _mapper.Map<InstrumentDto>(updated);
+            await _approvalService.CreateRequestAsync(
+                entityType: "Instrument",
+                entityId: id,
+                action: AdminRequestActionType.RequestApproval,
+                requestedByAdminId: adminId,
+                reason: $"Requested approval by admin {adminId}",
+                payloadJson: payloadJson,
+                cancellationToken: cancellationToken);
+
+            var updated = instrument with
+            {
+                Status = InstrumentStatus.PendingApproval,
+                ModifiedBy = adminId,
+                ModifiedAtUtc = DateTimeOffset.UtcNow
+            };
+
+            await _instrumentRepository.UpdateAsync(updated, cancellationToken);
+            await _instrumentRepository.SaveChangesAsync(cancellationToken);
+            var response = _mapper.Map<InstrumentDto>(updated);
+            await _transactionManager.CommitAsync(cancellationToken);
+            transactionStarted = false;
+
+            _logger.LogInformation("Approval request created for instrument {InstrumentId}", id);
+            return response;
+        }
+        catch
+        {
+            if (transactionStarted)
+                await _transactionManager.RollbackAsync(cancellationToken);
+
+            await _auditService.LogAdminActionAsync(
+                new AdminAuditEvent(
+                    adminId,
+                    AdminAuditAction.AdminRequestCreated,
+                    AuditOutcome.Failed,
+                    TargetType: "Instrument",
+                    TargetId: id,
+                    ErrorCode: "INSTRUMENT_APPROVAL_REQUEST_FAILED"),
+                CancellationToken.None);
+
+            throw;
+        }
     }
 
     public async Task<InstrumentDto> RequestUpdateAsync(Guid id, UpdateInstrumentRequest request, Guid adminId, CancellationToken cancellationToken = default)
@@ -614,6 +646,9 @@ public sealed class InstrumentService : IInstrumentService
     /// </summary>
     public async Task<InstrumentDto> ExecuteApprovedCreateAsync(Guid id, string payloadJson, Guid createdByAdminId, CancellationToken cancellationToken = default)
     {
+        if (id == Guid.Empty)
+            throw new ArgumentException("Instrument ID cannot be empty.", nameof(id));
+
         try
         {
             var payload = JsonSerializer.Deserialize<JsonElement>(payloadJson);

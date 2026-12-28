@@ -18,6 +18,8 @@ services:
     restart: always
     environment:
       ASPNETCORE_ENVIRONMENT: "Production"
+      Cors__AllowedOrigins__0: "https://${PUBLIC_HOSTNAME:?Set PUBLIC_HOSTNAME in docker/.env}"
+      Frontend__BaseUrl: "https://${PUBLIC_HOSTNAME:?Set PUBLIC_HOSTNAME in docker/.env}"
     logging:
       driver: "json-file"
       options:

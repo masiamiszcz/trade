@@ -2,6 +2,7 @@ namespace TradingPlatform.Core.Models;
 
 public class BinanceSettings
 {
+    public bool WebSocketEnabled { get; set; } = true;
     public string WebSocketUrl { get; set; } = "wss://stream.binance.com:9443/ws";
     public string[] StreamSymbols { get; set; } = new[] { "btcusdt" };
     public ReconnectPolicySettings ReconnectPolicy { get; set; } = new();

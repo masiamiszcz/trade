@@ -1,9 +1,16 @@
 namespace TradingPlatform.Core.Dtos;
 
 /// <summary>
-/// Response after user provides initial registration data (username, email, password)
-/// 2FA setup is MANDATORY for user registration
-/// Frontend must show QR code and code input form
+/// Response after the registration form is accepted and a confirmation email is sent.
+/// </summary>
+public sealed record UserRegistrationEmailSentResponse(
+    Guid RegistrationId,
+    DateTimeOffset ExpiresAtUtc,
+    string Message);
+
+/// <summary>
+/// Response after the registration email has been confirmed.
+/// 2FA setup is mandatory before the account is created.
 /// </summary>
 public sealed record UserRegistrationInitialResponse(
     /// <summary>Temporary session token (5 min expiry, ONLY for 2FA verification)</summary>
@@ -14,8 +21,6 @@ public sealed record UserRegistrationInitialResponse(
     string QrCodeDataUrl,
     /// <summary>Manual entry key in Base32 format (backup if can't scan)</summary>
     string ManualKey,
-    /// <summary>8 backup codes for account recovery</summary>
-    List<string> BackupCodes,
     /// <summary>User-friendly message</summary>
     string Message = "Zeskanuj kod QR z aplikacją Authenticator. 2FA jest wymagane do ukończenia rejestracji."
 );
@@ -76,8 +81,7 @@ public sealed record UserAuthCompleteResponse(
 );
 
 /// <summary>
-/// Response when user requests 2FA setup (after successful login)
-/// OPTIONAL - user can enable 2FA on their account
+/// Response when an authenticated user begins replacing their active authenticator.
 /// </summary>
 public sealed record UserTwoFactorSetupResponse(
     /// <summary>QR code as base64 PNG</summary>
@@ -86,15 +90,13 @@ public sealed record UserTwoFactorSetupResponse(
     string ManualKey,
     /// <summary>Session ID (needed when confirming code)</summary>
     string SessionId,
-    /// <summary>8 backup codes (user must save these)</summary>
-    List<string> BackupCodes,
     /// <summary>User-friendly instruction</summary>
     string Message = "Skanuj kod QR z aplikacją Authenticator lub wpisz klucz ręcznie"
 );
 
 /// <summary>
-/// Response after successfully enabling 2FA on user account
-/// User MUST save backup codes somewhere safe
+/// Response after successfully replacing the authenticator and recovery codes.
+/// User MUST save the new backup codes somewhere safe.
 /// </summary>
 public sealed record UserTwoFactorEnableResponse(
     /// <summary>8 backup codes (user should save these)</summary>

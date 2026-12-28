@@ -44,6 +44,8 @@ export const UserRegisterPage: React.FC = () => {
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [registrationId, setRegistrationId] = useState<string | null>(null);
 
   const handleChange = (field: keyof UserRegisterInitialRequest, value: string) => {
     setFormData((current) => ({ ...current, [field]: value }));
@@ -85,19 +87,8 @@ export const UserRegisterPage: React.FC = () => {
 
     try {
       const response = await authService.userRegisterInitial(formData);
-
-      // Store temp session data in context + navigate to 2FA setup
-      auth.setTempSession(response.token, response.sessionId);
-
-      navigate('/register/2fa-setup', {
-        state: {
-          qrCodeDataUrl: response.qrCodeDataUrl,
-          manualKey: response.manualKey,
-          backupCodes: response.backupCodes,
-          message: response.message,
-        },
-        replace: true,
-      });
+      setRegistrationId(response.registrationId);
+      setFormData((current) => ({ ...current, password: '' }));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Błąd podczas rejestracji';
       const lowerMessage = message.toLowerCase();
@@ -109,9 +100,59 @@ export const UserRegisterPage: React.FC = () => {
       } else {
         setErrorMessage(message);
       }
+    } finally {
       setLoading(false);
     }
   };
+
+  const handleResendConfirmation = async () => {
+    if (!registrationId)
+      return;
+
+    setErrorMessage('');
+    setResending(true);
+    try {
+      const response = await authService.userResendRegistrationConfirmation(registrationId);
+      setErrorMessage(response.message);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Nie udało się wysłać linku ponownie.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  if (registrationId) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <h1>Sprawdź pocztę</h1>
+          <p className="auth-subtitle">
+            Wysłaliśmy link potwierdzający na <strong>{formData.email}</strong>.
+            Otwórz go, aby przejść do konfiguracji 2FA.
+          </p>
+          {errorMessage && <div className="error-message" role="status">{errorMessage}</div>}
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={handleResendConfirmation}
+            disabled={resending}
+          >
+            {resending ? 'Wysyłanie...' : 'Wyślij link ponownie'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              setRegistrationId(null);
+              setErrorMessage('');
+            }}
+          >
+            Wróć do formularza
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="auth-page">
@@ -248,7 +289,7 @@ export const UserRegisterPage: React.FC = () => {
             className="btn-primary"
             disabled={!isFormValid() || loading}
           >
-            {loading ? 'Przetwarzanie...' : 'Przejdź do konfiguracji 2FA'}
+            {loading ? 'Przetwarzanie...' : 'Wyślij link potwierdzający'}
           </button>
         </form>
 

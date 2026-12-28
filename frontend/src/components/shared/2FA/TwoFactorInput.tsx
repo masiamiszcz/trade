@@ -7,6 +7,7 @@ interface TwoFactorInputProps {
   label?: string;
   placeholder?: string;
   maxLength?: number;
+  allowBackupCode?: boolean;
 }
 
 export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
@@ -16,35 +17,42 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
   label = 'Kod z Authenticator\'a',
   placeholder = '000000',
   maxLength = 6,
+  allowBackupCode = false,
 }) => {
   const [code, setCode] = useState('');
+  const [entryMode, setEntryMode] = useState<'totp' | 'backup'>('totp');
   const [displayError, setDisplayError] = useState<string>('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const activeMaxLength = entryMode === 'backup' ? 8 : maxLength;
+
+  const normalizeInput = (value: string) => entryMode === 'backup'
+    ? value.toUpperCase().replace(/[^ABCDEFGHJKMNPQRSTUVWXYZ2-9]/g, '').slice(0, activeMaxLength)
+    : value.replace(/\D/g, '').slice(0, activeMaxLength);
 
   useEffect(() => {
     setDisplayError(error || '');
   }, [error]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value.replace(/\D/g, '').slice(0, maxLength);
+    const value = normalizeInput(e.target.value);
     setCode(value);
     setDisplayError('');
 
     // Auto-submit gdy wpiszemy 6 cyfr
-    if (value.length === maxLength) {
+    if (value.length === activeMaxLength) {
       setTimeout(() => onCodeSubmit(value), 100);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && code.length === maxLength) {
+    if (e.key === 'Enter' && code.length === activeMaxLength) {
       onCodeSubmit(code);
     }
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const pastedText = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, maxLength);
-    if (pastedText.length === maxLength) {
+    const pastedText = normalizeInput(e.clipboardData.getData('text'));
+    if (pastedText.length === activeMaxLength) {
       setCode(pastedText);
       setTimeout(() => onCodeSubmit(pastedText), 100);
     }
@@ -52,7 +60,7 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (code.length === maxLength) {
+    if (code.length === activeMaxLength) {
       onCodeSubmit(code);
     } else {
       setDisplayError('Wpisz kompletny kod');
@@ -70,20 +78,21 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
             ref={inputRef}
             id="2fa-code"
             type="text"
-            inputMode="numeric"
+            inputMode={entryMode === 'totp' ? 'numeric' : 'text'}
             value={code}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={placeholder}
-            maxLength={maxLength}
+            placeholder={entryMode === 'totp' ? placeholder : 'ABCD2345'}
+            maxLength={activeMaxLength}
+            autoCapitalize="characters"
             disabled={isLoading}
-            className={`code-input ${displayError ? 'error' : ''} ${code.length === maxLength ? 'complete' : ''}`}
+            className={`code-input ${displayError ? 'error' : ''} ${code.length === activeMaxLength ? 'complete' : ''}`}
             autoComplete="off"
             autoFocus
           />
           <div className="code-indicator">
-            <span className="code-counter">{code.length}/{maxLength}</span>
+            <span className="code-counter">{code.length}/{activeMaxLength}</span>
           </div>
         </div>
 
@@ -95,15 +104,31 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
 
         <button
           type="submit"
-          disabled={code.length !== maxLength || isLoading}
+          disabled={code.length !== activeMaxLength || isLoading}
           className="btn-primary btn-verify"
         >
           {isLoading ? 'Weryfikowanie...' : 'Weryfikuj'}
         </button>
       </div>
 
+      {allowBackupCode && (
+        <button
+          type="button"
+          className="btn-link"
+          onClick={() => {
+            setCode('');
+            setDisplayError('');
+            setEntryMode((mode) => mode === 'totp' ? 'backup' : 'totp');
+          }}
+          disabled={isLoading}
+        >
+          {entryMode === 'totp' ? 'Użyj kodu zapasowego' : 'Użyj kodu z Authenticatora'}
+        </button>
+      )}
       <div className="help-text">
-        <p>💡 Kod zostanie weryfikowany automatycznie po wpisaniu {maxLength} cyfr</p>
+        <p>{entryMode === 'totp'
+          ? `💡 Wpisz ${maxLength}-cyfrowy kod z Authenticatora`
+          : '💡 Wpisz jeden z 8-znakowych kodów zapasowych'}</p>
       </div>
     </form>
   );

@@ -1,26 +1,25 @@
 import React, { useState } from 'react';
 import { useAdminInvite } from '../../../hooks/admin/useAdminInvite';
+import type { AdminInvitationResponse } from '../../../types/adminAuth';
 import './AdminInviteModal.css';
 
 interface AdminInviteModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess?: (invitationToken: string) => void;
 }
 
 export const AdminInviteModal: React.FC<AdminInviteModalProps> = ({
   isOpen,
-  onClose,
-  onSuccess
+  onClose
 }) => {
-  const { inviteAdmin, loading, error, successMessage } = useAdminInvite();
+  const { inviteAdmin, loading, error, successMessage, canResend } = useAdminInvite();
   const [formData, setFormData] = useState({
     email: '',
     firstName: '',
     lastName: ''
   });
   const [showSuccess, setShowSuccess] = useState(false);
-  const [invitationToken, setInvitationToken] = useState('');
+  const [invitationResponse, setInvitationResponse] = useState<AdminInvitationResponse | null>(null);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -32,29 +31,39 @@ export const AdminInviteModal: React.FC<AdminInviteModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    const token = await inviteAdmin(
+
+    const response = await inviteAdmin(
       formData.email,
       formData.firstName,
       formData.lastName
     );
 
-    if (token) {
-      setInvitationToken(token);
+    if (response) {
+      setInvitationResponse(response);
       setShowSuccess(true);
       setFormData({ email: '', firstName: '', lastName: '' });
-      onSuccess?.(token);
+    }
+  };
+
+  const handleResend = async () => {
+    const response = await inviteAdmin(
+      formData.email,
+      formData.firstName,
+      formData.lastName,
+      true
+    );
+
+    if (response) {
+      setInvitationResponse(response);
+      setShowSuccess(true);
+      setFormData({ email: '', firstName: '', lastName: '' });
     }
   };
 
   const handleCloseSuccess = () => {
     setShowSuccess(false);
-    setInvitationToken('');
+    setInvitationResponse(null);
     onClose();
-  };
-
-  const getInvitationUrl = () => {
-    return `${window.location.origin}/admin/register?token=${invitationToken}`;
   };
 
   if (!isOpen) return null;
@@ -66,30 +75,18 @@ export const AdminInviteModal: React.FC<AdminInviteModalProps> = ({
           <button className="modal-close-btn" onClick={handleCloseSuccess}>✕</button>
           
           <div className="modal-content">
-            <h2>✅ Link Zaproszenia Wygenerowany</h2>
+            <h2>✅ Zaproszenie przekazano do serwera pocztowego</h2>
             
             <div className="success-message">
-              <p>Prześlij ten link do nowego administratora:</p>
-              <div className="invitation-link-box">
-                <input 
-                  type="text"
-                  value={getInvitationUrl()}
-                  readOnly
-                  className="invitation-url-input"
-                />
-                <button 
-                  type="button"
-                  className="copy-btn"
-                  onClick={() => {
-                    navigator.clipboard.writeText(getInvitationUrl());
-                    alert('Link skopiowany do schowka! ✅');
-                  }}
-                >
-                  📋 Kopiuj Link
-                </button>
-              </div>
+              <p>{invitationResponse?.message}</p>
+              <p><strong>{invitationResponse?.email}</strong></p>
               <p className="token-info">
-                ⏱️ Link ważny przez <strong>48 godzin</strong>
+                ⏱️ Zaproszenie ważne do{' '}
+                <strong>
+                  {invitationResponse
+                    ? new Date(invitationResponse.expiresAt).toLocaleString()
+                    : ''}
+                </strong>
               </p>
             </div>
 
@@ -112,6 +109,16 @@ export const AdminInviteModal: React.FC<AdminInviteModalProps> = ({
           
           {error && <div className="modal-error">{error}</div>}
           {successMessage && <div className="modal-success">{successMessage}</div>}
+          {canResend && (
+            <button
+              type="button"
+              className="modal-submit-btn"
+              onClick={handleResend}
+              disabled={loading}
+            >
+              {loading ? '⏳ Wysyłanie...' : '✉️ Wyślij nowe zaproszenie'}
+            </button>
+          )}
 
           <form onSubmit={handleSubmit} className="invite-form">
             <div className="form-group">
@@ -164,7 +171,7 @@ export const AdminInviteModal: React.FC<AdminInviteModalProps> = ({
                 className="modal-submit-btn"
                 disabled={loading}
               >
-                {loading ? '⏳ Wysyłanie...' : '🔗 Generuj Link'}
+                {loading ? '⏳ Wysyłanie...' : '✉️ Wyślij zaproszenie'}
               </button>
               <button 
                 type="button" 

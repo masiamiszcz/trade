@@ -22,7 +22,8 @@ public sealed class TradingPlatformDbContext(DbContextOptions<TradingPlatformDbC
     public DbSet<AdminInvitationEntity> AdminInvitations => Set<AdminInvitationEntity>();
     public DbSet<AdminAuditLogEntity> AdminAuditLogs => Set<AdminAuditLogEntity>();
     public DbSet<AdminRequestEntity> AdminRequests => Set<AdminRequestEntity>();
-    public DbSet<AdminRegistrationLogEntity> AdminRegistrationLogs => Set<AdminRegistrationLogEntity>();
+    public DbSet<AdminRequestCommentEntity> AdminRequestComments => Set<AdminRequestCommentEntity>();
+    public DbSet<RegistrationLogEntity> RegistrationLogs => Set<RegistrationLogEntity>();
     public DbSet<Core.Entities.ExchangeRateEntity> ExchangeRates => Set<Core.Entities.ExchangeRateEntity>();
     public DbSet<CandleEntity> Candles => Set<CandleEntity>();
     public DbSet<AssetMappingEntity> AssetMappings => Set<AssetMappingEntity>();

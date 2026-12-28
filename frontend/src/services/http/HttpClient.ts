@@ -150,15 +150,18 @@ class HttpClient {
       }
     }
 
-    // FINAL TOKEN usage - regular API calls (non-2FA)
-    // Priority: Admin final token > User final token
+    // Prefer the matching session when both account types are signed in.
+    const userToken = localStorage.getItem('auth_token');
+    if (path.startsWith('/user/') && userToken) {
+      console.log('[HttpClient] Using USER FINAL TOKEN for:', path);
+      return userToken;
+    }
+
     if (adminSession?.token && !adminSession.isTempToken) {
       console.log('[HttpClient] Using ADMIN FINAL TOKEN for:', path);
       return adminSession.token;
     }
 
-    // Fallback to user token (if admin session doesn't exist or is temp)
-    const userToken = localStorage.getItem('auth_token');
     if (userToken) {
       console.log('[HttpClient] Using USER FINAL TOKEN for:', path);
       return userToken;

@@ -1,13 +1,14 @@
 
-import React, { useState } from 'react';
-import { AdminRequest } from '../../../types/admin';
+import React, { useEffect, useState } from 'react';
+import { AdminRequest, AdminRequestComment } from '../../../types/admin';
 import './ApprovalActionModal.css';
 
 interface ApprovalActionModalProps {
   request: AdminRequest | null;
   onApprove: (id: string, comment?: string) => Promise<void>;
   onReject: (id: string, reason: string) => Promise<void>;
-  onComment: (id: string, text: string) => Promise<void>;
+  onComment: (id: string, text: string) => Promise<AdminRequestComment>;
+  onGetComments: (id: string) => Promise<AdminRequestComment[]>;
   onClose: () => void;
   readOnlyMode?: boolean;
 }
@@ -17,6 +18,7 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
   onApprove,
   onReject,
   onComment,
+  onGetComments,
   onClose,
   readOnlyMode = false
 }) => {
@@ -25,6 +27,33 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
   const [reason, setReason] = useState('');
   const [comment, setComment] = useState('');
   const [approveComment, setApproveComment] = useState('');
+  const [comments, setComments] = useState<AdminRequestComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    setComments([]);
+    setCommentsError(null);
+    setCommentsLoading(true);
+    onGetComments(request.id)
+      .then((result) => {
+        if (active) setComments(result);
+      })
+      .catch((err) => {
+        if (active) {
+          setCommentsError(err instanceof Error ? err.message : 'Błąd pobierania komentarzy');
+        }
+      })
+      .finally(() => {
+        if (active) setCommentsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [request?.id, onGetComments]);
 
   if (!request) return null;
   
@@ -72,7 +101,8 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      await onComment(request.id, comment);
+      const addedComment = await onComment(request.id, comment);
+      setComments((existing) => [...existing, addedComment]);
       setComment('');
       setError(null);
     } catch (err) {
@@ -122,9 +152,26 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
           <div className="comments-section">
             <h3>💬 Komentarze</h3>
             <div className="comments-list">
-              <div className="no-comments">
-                ℹ️ Brak komentarzy (API w przygotowaniu)
-              </div>
+              {commentsLoading ? (
+                <div className="no-comments">⏳ Ładowanie komentarzy...</div>
+              ) : commentsError ? (
+                <div className="error-message">{commentsError}</div>
+              ) : comments.length === 0 ? (
+                <div className="no-comments">ℹ️ Brak komentarzy</div>
+              ) : comments.map((entry) => (
+                <article className="request-comment" key={entry.id}>
+                  <div className="request-comment-header">
+                    <strong>{entry.authorDisplayName || entry.authorUserName}</strong>
+                    <span>
+                      {entry.kind === 'Approval' ? 'Zatwierdzenie' :
+                        entry.kind === 'Rejection' ? 'Odrzucenie' : 'Dyskusja'}
+                      {' · '}
+                      {new Date(entry.createdAtUtc).toLocaleString('pl-PL')}
+                    </span>
+                  </div>
+                  <div className="request-comment-text">{entry.text}</div>
+                </article>
+              ))}
             </div>
           </div>
 
@@ -144,6 +191,7 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
                 }}
                 disabled={loading}
                 rows={2}
+                maxLength={2000}
               />
               <button
                 className="action-button approve"
@@ -168,6 +216,7 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
                 }}
                 disabled={loading}
                 rows={3}
+                maxLength={2000}
               />
               <button
                 className="action-button reject"
@@ -192,6 +241,7 @@ export const ApprovalActionModal: React.FC<ApprovalActionModalProps> = ({
                 }}
                 disabled={loading}
                 rows={3}
+                maxLength={2000}
               />
               <button
                 className="action-button comment"

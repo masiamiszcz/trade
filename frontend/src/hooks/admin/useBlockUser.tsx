@@ -2,7 +2,6 @@ import { useState, useCallback } from 'react';
 import { httpClient } from '../../services/http/HttpClient';
 import { API_CONFIG } from '../../config/apiConfig';
 import { useAdminAuth } from './useAdminAuth';
-import type { UserStatus } from '../../types/admin';
 
 export const useBlockUser = () => {
   const { token } = useAdminAuth();
@@ -24,7 +23,7 @@ export const useBlockUser = () => {
     setError(null);
 
     try {
-      await httpClient.fetch<UserStatus>({
+      await httpClient.fetch<unknown>({
         url: `${API_CONFIG.endpoints.adminUsers.all}/${userId}/block`,
         method: 'POST',
         body: JSON.stringify({
@@ -57,7 +56,7 @@ export const useBlockUser = () => {
     setError(null);
 
     try {
-      await httpClient.fetch<UserStatus>({
+      await httpClient.fetch<unknown>({
         url: `${API_CONFIG.endpoints.adminUsers.all}/${userId}/unblock`,
         method: 'POST',
         body: JSON.stringify({ reason }),

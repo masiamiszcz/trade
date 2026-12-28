@@ -15,9 +15,9 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
     public JwtTokenGenerator(IOptions<JwtSettings> jwtSettings)
     {
         _jwtSettings = jwtSettings.Value;
-        if (string.IsNullOrWhiteSpace(_jwtSettings.Key))
+        if (string.IsNullOrWhiteSpace(_jwtSettings.Key) || Encoding.UTF8.GetByteCount(_jwtSettings.Key) < 32)
         {
-            throw new InvalidOperationException("JWT key is not configured.");
+            throw new InvalidOperationException("JWT key must contain at least 32 bytes.");
         }
     }
 
@@ -28,6 +28,7 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
     {
         var claims = new List<Claim>
         {
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new("sub", user.Id.ToString()),
             new(ClaimTypes.Name, user.UserName),
@@ -74,6 +75,7 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
     {
         var claims = new List<Claim>
         {
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new("sub", user.Id.ToString()),
             new(ClaimTypes.Name, user.UserName),

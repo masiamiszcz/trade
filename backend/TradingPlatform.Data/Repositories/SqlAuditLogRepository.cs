@@ -28,11 +28,11 @@ public sealed class SqlAuditLogRepository : IAuditLogRepository
         return entity is null ? null : MapToDomain(entity);
     }
 
-    public async Task<IEnumerable<AuditLog>> GetByAdminIdAsync(Guid adminId, CancellationToken cancellationToken = default)
+    public async Task<IEnumerable<AuditLog>> GetByUserIdAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         var entities = await _dbContext.AuditLogs
             .AsNoTracking()
-            .Where(x => x.AdminId == adminId)
+            .Where(x => x.UserId == userId)
             .OrderByDescending(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
@@ -83,12 +83,16 @@ public sealed class SqlAuditLogRepository : IAuditLogRepository
         var entity = new AuditLogEntity
         {
             Id = auditLog.Id,
-            AdminId = auditLog.AdminId,
+            UserId = auditLog.UserId,
             Action = auditLog.Action,
+            Outcome = auditLog.Outcome,
+            ProcessId = auditLog.ProcessId,
+            ErrorCode = auditLog.ErrorCode,
             EntityType = auditLog.EntityType,
             EntityId = auditLog.EntityId,
             Details = auditLog.Details,
             IpAddress = auditLog.IpAddress,
+            UserAgent = auditLog.UserAgent,
             CreatedAtUtc = auditLog.CreatedAtUtc
         };
 
@@ -102,11 +106,15 @@ public sealed class SqlAuditLogRepository : IAuditLogRepository
     private static AuditLog MapToDomain(AuditLogEntity entity)
         => new AuditLog(
             entity.Id,
-            entity.AdminId,
+            entity.UserId,
             entity.Action,
+            entity.Outcome,
             entity.EntityType,
             entity.EntityId,
+            entity.ProcessId,
+            entity.ErrorCode,
             entity.Details,
             entity.IpAddress,
+            entity.UserAgent,
             entity.CreatedAtUtc);
 }

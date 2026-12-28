@@ -10,16 +10,16 @@ using TradingPlatform.Core.Models;
 namespace TradingPlatform.Core.Services;
 
 /// <summary>
-/// Service for managing TOTP (Time-based One-Time Password) - Google Authenticator
-/// Generates secrets, verifies codes, and manages backup codes
-/// RFC 6238 compliant implementation using HMAC-SHA1
+/// Usługa obsługująca TOTP (jednorazowe hasło oparte na czasie), używane m.in. przez Google Authenticator.
+/// Generuje sekrety, weryfikuje kody i obsługuje kody zapasowe.
+/// Implementacja zgodna z RFC 6238, wykorzystująca HMAC-SHA1.
 /// </summary>
 public sealed class TwoFactorService : ITwoFactorService
 {
     private readonly TwoFactorSettings _settings;
-    private const int SecretKeySize = 20; // 160 bits for TOTP
+    private const int SecretKeySize = 20; // 160 bitów dla TOTP
     private const int CodeLength = 6;
-    private const long TimeStep = 30; // 30 seconds per RFC 6238
+    private const long TimeStep = 30; // 30 sekund zgodnie z RFC 6238
 
     public TwoFactorService(IOptions<TwoFactorSettings> options)
     {
@@ -27,14 +27,14 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Generate a new TOTP secret for an admin
-    /// Returns QR code (as data URL) and manual entry key in Base32
+    /// Generuje nowy sekret TOTP dla administratora.
+    /// Zwraca kod QR jako adres URL danych oraz klucz w formacie Base32 do ręcznego wpisania.
     /// </summary>
     public TwoFactorSecretDto GenerateSecret()
     {
         try
         {
-            // Generate 20-byte random secret (160 bits)
+            // Generuje losowy sekret o długości 20 bajtów (160 bitów).
             byte[] secret = new byte[SecretKeySize];
             using (var rng = RandomNumberGenerator.Create())
             {
@@ -43,11 +43,11 @@ public sealed class TwoFactorService : ITwoFactorService
 
             var secretBase32 = Base32Encode(secret);
 
-            // Generate QR code URL (otpauth:// format for Google Authenticator)
+            // Tworzy adres URL kodu QR w formacie otpauth:// dla Google Authenticator.
             var issuer = _settings.Issuer;
             var qrUrl = $"otpauth://totp/{issuer}?secret={secretBase32}&issuer={issuer}";
 
-            // Generate QR code as PNG image (base64 data URL)
+            // Tworzy kod QR jako obraz PNG i koduje go w adresie URL danych Base64.
             var qrCodeGenerator = new QRCodeGenerator();
             var qrCodeData = qrCodeGenerator.CreateQrCode(qrUrl, QRCodeGenerator.ECCLevel.Q);
             var qrCode = new PngByteQRCode(qrCodeData);
@@ -67,9 +67,9 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Verify a TOTP code (6 digits from Google Authenticator)
-    /// Allows ±1 time window (60 seconds total, since each window is 30 sec)
-    /// RFC 6238 compliant
+    /// Weryfikuje sześciocyfrowy kod TOTP z aplikacji uwierzytelniającej.
+    /// Dopuszcza bieżące okno czasowe oraz po jednym sąsiednim oknie z każdej strony.
+    /// Implementacja zgodna z RFC 6238.
     /// </summary>
     public bool VerifyCode(string secret, string code)
     {
@@ -78,17 +78,16 @@ public sealed class TwoFactorService : ITwoFactorService
 
         try
         {
-            // Ensure code is exactly 6 digits
+            // 6 Digits 
             if (!code.All(char.IsDigit) || code.Length != CodeLength)
                 return false;
 
-            // Convert secret from Base32
             byte[] secretBytes = Base32Decode(secret);
 
-            // Get current time counter
-            long currentTimeCounter = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / TimeStep;
+            // Timestep 30 sekund
+            long currentTimeCounter = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / TimeStep; 
 
-            // Check current window and ±1 for clock skew tolerance
+            // Check 3 time windows - tolerance
             for (int i = -1; i <= 1; i++)
             {
                 long timeCounter = currentTimeCounter + i;
@@ -107,8 +106,8 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Generate TOTP code for a given time counter
-    /// RFC 6238 implementation using HMAC-SHA1
+    /// Generuje kod TOTP dla podanego licznika czasu.
+    /// Implementacja RFC 6238 wykorzystująca HMAC-SHA1.
     /// </summary>
     private string GenerateTotp(byte[] secret, long timeCounter)
     {
@@ -120,20 +119,20 @@ public sealed class TwoFactorService : ITwoFactorService
         {
             byte[] hash = hmac.ComputeHash(timeCounterBytes);
             
-            // Dynamic truncation - get 4-byte code from offset
-            int offset = hash[^1] & 0xf; // Last byte low 4 bits = offset
+            // Stosuje dynamiczne skrócenie: wybiera czterobajtowy fragment skrótu na podstawie przesunięcia.
+            int offset = hash[^1] & 0xf; // Cztery najmłodsze bity ostatniego bajtu wyznaczają przesunięcie.
             int code = ((hash[offset] & 0x7f) << 24)
                      | ((hash[offset + 1] & 0xff) << 16)
                      | ((hash[offset + 2] & 0xff) << 8)
                      | (hash[offset + 3] & 0xff);
 
-            // 6-digit code
+            // Zwraca kod składający się z sześciu cyfr.
             return (code % 1000000).ToString("D6");
         }
     }
 
     /// <summary>
-    /// Encode byte array to Base32 string (RFC 4648)
+    /// Koduje tablicę bajtów do ciągu znaków Base32 (RFC 4648).
     /// </summary>
     private string Base32Encode(byte[] input)
     {
@@ -160,7 +159,7 @@ public sealed class TwoFactorService : ITwoFactorService
         if (bits > 0)
             sb.Append(alphabet[(value << (5 - bits)) & 31]);
 
-        // Padding
+        // Uzupełnia wynik znakami dopełnienia.
         while (sb.Length % 8 != 0)
             sb.Append('=');
 
@@ -168,7 +167,7 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Decode Base32 string to byte array (RFC 4648)
+    /// Dekoduje ciąg znaków Base32 do tablicy bajtów (RFC 4648).
     /// </summary>
     private byte[] Base32Decode(string input)
     {
@@ -202,8 +201,8 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Generate backup codes (8 codes of 8 characters each)
-    /// These are returned as plaintext - caller should hash them before storing
+    /// Generuje kody zapasowe.
+    /// Zwraca je w postaci jawnej; przed zapisaniem należy je zahaszować.
     /// </summary>
     public string[] GenerateBackupCodes()
     {
@@ -213,11 +212,11 @@ public sealed class TwoFactorService : ITwoFactorService
         {
             for (int i = 0; i < _settings.BackupCodeCount; i++)
             {
-                // Generate 6 random bytes and convert to alphanumeric
+                // Generuje sześć losowych bajtów, które posłużą do utworzenia kodu alfanumerycznego.
                 byte[] randomBytes = new byte[6];
                 rng.GetBytes(randomBytes);
                 
-                // Create alphanumeric code (A-Z, 0-9, no confusing chars: I, O, L, 0)
+                // Tworzy kod alfanumeryczny, pomijając znaki łatwe do pomylenia: I, O, L i 0.
                 const string validChars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
                 var sb = new StringBuilder(8);
                 
@@ -234,7 +233,7 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Hash a backup code using SHA256 (before storing in DB)
+    /// Haszuje kod zapasowy algorytmem SHA-256 przed zapisaniem w bazie danych.
     /// </summary>
     public string HashBackupCode(string code)
     {
@@ -243,14 +242,15 @@ public sealed class TwoFactorService : ITwoFactorService
 
         using (var sha = System.Security.Cryptography.SHA256.Create())
         {
-            var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(code));
+            var normalizedCode = code.Trim().ToUpperInvariant();
+            var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(normalizedCode));
             return Convert.ToBase64String(hash);
         }
     }
 
     /// <summary>
-    /// Verify a backup code against stored hashes
-    /// Returns (isValid, matchedHashIndex) so matched code can be removed
+    /// Weryfikuje kod zapasowy na podstawie zapisanych skrótów.
+    /// Zwraca informację o poprawności oraz indeks dopasowanego skrótu, aby można było usunąć wykorzystany kod.
     /// </summary>
     public (bool IsValid, int? MatchedIndex) VerifyBackupCode(string code, string[] hashedCodes)
     {
@@ -263,7 +263,7 @@ public sealed class TwoFactorService : ITwoFactorService
             
             for (int i = 0; i < hashedCodes.Length; i++)
             {
-                // Constant-time comparison to prevent timing attacks
+                // Porównuje wartości w stałym czasie, aby ograniczyć ryzyko ataków czasowych.
                 if (ConstantTimeEquals(codeHash, hashedCodes[i]))
                 {
                     return (true, i);
@@ -279,7 +279,7 @@ public sealed class TwoFactorService : ITwoFactorService
     }
 
     /// <summary>
-    /// Constant-time string comparison (prevents timing attacks)
+    /// Porównuje ciągi znaków w stałym czasie, aby ograniczyć ryzyko ataków czasowych.
     /// </summary>
     private static bool ConstantTimeEquals(string a, string b)
     {

@@ -4,7 +4,9 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using TradingPlatform.Core.Dtos;
+using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Interfaces;
+using TradingPlatform.Core.Models;
 
 namespace TradingPlatform.Api.Controllers;
 
@@ -106,46 +108,73 @@ public sealed class AdminController : ControllerBase
     }
 
     /// <summary>
-    /// Get unified audit logs (admin actions + all entity operations) with pagination
-    /// Combines AdminAuditLog (login/logout/2FA) and AuditLog (instrument/user/approval operations)
+    /// Get unified registration, administrator, and user audit logs with pagination and filters
     /// </summary>
     /// <response code="200">Paginated list of all audit logs</response>
     /// <response code="401">User not authenticated</response>
     /// <response code="403">User is not an admin or not connected via VPN</response>
     [HttpGet("audit-history")]
-    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(UnifiedAuditLogsPageDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    public async Task<ActionResult<object>> GetAdminAuditHistory(
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<UnifiedAuditLogsPageDto>> GetAdminAuditHistory(
         [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 10,
+        [FromQuery] int pageSize = 25,
+        [FromQuery] string? search = null,
+        [FromQuery] string? category = null,
+        [FromQuery] AuditOutcome? outcome = null,
+        [FromQuery] DateTimeOffset? fromUtc = null,
+        [FromQuery] DateTimeOffset? toUtc = null,
+        [FromQuery] string sortBy = "createdAtUtc",
+        [FromQuery] string sortOrder = "desc",
         CancellationToken cancellationToken = default)
     {
-        try
+        if (page < 1)
+            return BadRequest(new { error = "Page must be greater than zero." });
+        if (pageSize is < 1 or > 100)
+            return BadRequest(new { error = "Page size must be between 1 and 100." });
+        if (search?.Length > 200)
+            return BadRequest(new { error = "Search must not exceed 200 characters." });
+        if (fromUtc is { } start && toUtc is { } end && start > end)
+            return BadRequest(new { error = "The start date must not be after the end date." });
+
+        var normalizedCategory = category?.ToLowerInvariant() switch
         {
-            _logger.LogInformation("Admin requesting unified audit history (page {Page}, size {PageSize})", page, pageSize);
+            null or "" => null,
+            "registration" => "Registration",
+            "administration" => "Administration",
+            "user" => "User",
+            _ => null
+        };
+        if (!string.IsNullOrWhiteSpace(category) && normalizedCategory is null)
+            return BadRequest(new { error = "Category must be Registration, Administration, or User." });
 
-            if (page < 1) page = 1;
-            if (pageSize < 1 || pageSize > 100) pageSize = 10;
+        if (!string.Equals(sortBy, "createdAtUtc", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { error = "Unsupported sort field." });
 
-            var (logs, totalCount) = await _adminService.GetUnifiedAuditLogsPagedAsync(page, pageSize, cancellationToken);
+        var normalizedSortOrder = sortOrder.ToLowerInvariant();
+        if (normalizedSortOrder is not ("asc" or "desc"))
+            return BadRequest(new { error = "Sort order must be asc or desc." });
 
-            var response = new
-            {
-                items = logs,
-                totalCount,
-                page,
-                pageSize,
-                totalPages = (int)Math.Ceiling(totalCount / (double)pageSize)
-            };
+        _logger.LogInformation(
+            "Admin requesting unified audit history (page {Page}, size {PageSize})",
+            page,
+            pageSize);
 
-            return Ok(response);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error retrieving audit history");
-            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "Failed to retrieve audit history" });
-        }
+        var query = new UnifiedAuditLogQuery(
+            page,
+            pageSize,
+            search,
+            normalizedCategory,
+            outcome,
+            fromUtc,
+            toUtc,
+            "createdAtUtc",
+            normalizedSortOrder == "desc");
+
+        var response = await _adminService.GetUnifiedAuditLogsPagedAsync(query, cancellationToken);
+        return Ok(response);
     }
 
     // ======== HELPER METHODS ========

@@ -106,3 +106,19 @@
 .input-error {
   border-color: #ff6b6b;
 }
+
+.account-blocked-message {
+  width: 100%;
+  max-width: 360px;
+  padding: 0.85rem 1rem;
+  border: 1px solid rgba(255, 166, 0, 0.55);
+  border-radius: 12px;
+  background: rgba(255, 166, 0, 0.14);
+  color: #ffe2a8;
+  box-sizing: border-box;
+}
+
+.account-blocked-message p {
+  margin: 0.4rem 0 0;
+  line-height: 1.5;
+}

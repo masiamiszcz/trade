@@ -13,6 +13,7 @@ using TradingPlatform.Data.Providers;
 using TradingPlatform.Data.Repositories;
 using TradingPlatform.Data.Services;
 using TradingPlatform.Data.Services.Cfd;
+using TradingPlatform.Data.Services.Email;
 using TradingPlatform.Data.Services.Market;
 using TradingPlatform.Data.UnitOfWork;
 using UnitOfWorkImpl = TradingPlatform.Data.UnitOfWork.UnitOfWork;
@@ -70,6 +71,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAdminRequestRepository, SqlAdminRequestRepository>();
         services.AddScoped<IAuditLogRepository, SqlAuditLogRepository>();
         services.AddScoped<IAdminAuditLogRepository, SqlAdminAuditLogRepository>();
+        services.AddScoped<IRegistrationAuditLogRepository, SqlRegistrationAuditLogRepository>();
+        services.AddScoped<IUnifiedAuditLogRepository, SqlUnifiedAuditLogRepository>();
+        services.AddScoped<IAuditService, AuditService>();
         services.AddScoped<IInstrumentRepository, SqlInstrumentRepository>();
         
         // Register exchange rate system - MINIMAL
@@ -96,7 +100,6 @@ public static class ServiceCollectionExtensions
         // Register admin auth repositories FIRST (needed by ApprovalService)
         services.AddScoped<IAdminAuthRepository, AdminAuthRepository>();
         services.AddScoped<IAdminInvitationRepository, AdminInvitationRepository>();
-        services.AddScoped<IAdminRegistrationLogRepository, AdminRegistrationLogRepository>();
         
         // Register approval workflow service (uses IAdminAuthRepository for self-approval check)
         services.AddScoped<IApprovalService, ApprovalService>();
@@ -109,6 +112,11 @@ public static class ServiceCollectionExtensions
         
         // Register remaining admin services
         services.AddScoped<IAdminInvitationService, AdminInvitationService>();
+        services.Configure<SmtpEmailOptions>(configuration.GetSection(SmtpEmailOptions.SectionName));
+        services.Configure<FrontendUrlOptions>(configuration.GetSection(FrontendUrlOptions.SectionName));
+        services.AddScoped<IEmailSender, SmtpEmailSender>();
+        services.AddScoped<IAdminInvitationEmailService, AdminInvitationEmailService>();
+        services.AddScoped<IUserRegistrationEmailService, UserRegistrationEmailService>();
         services.AddScoped<IAdminAuthService, AdminAuthService>();
         services.AddScoped<IAdminUserService, AdminUserService>();
         services.AddScoped<IAdminService, AdminService>();
@@ -133,8 +141,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICfdInstrumentSpecificationRepository, SqlCfdInstrumentSpecificationRepository>();
         services.AddScoped<ICfdPositionRepository, SqlCfdPositionRepository>();
         services.AddScoped<ICfdTransactionRepository, SqlCfdTransactionRepository>();
-        services.AddScoped<IUnitOfWork, UnitOfWorkImpl>();
+        services.AddScoped<UnitOfWorkImpl>();
+        services.AddScoped<IUnitOfWork>(provider => provider.GetRequiredService<UnitOfWorkImpl>());
+        services.AddScoped<ITransactionManager>(provider => provider.GetRequiredService<UnitOfWorkImpl>());
         services.AddSingleton(TimeProvider.System);
+        services.AddHostedService<StatusBackgroundService>();
         services.AddScoped<ICfdTradingService, CfdTradingService>();
         services.AddScoped<IPortfolioTransactionService, PortfolioTransactionService>();
 

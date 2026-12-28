@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Dtos;
+using TradingPlatform.Core.Models;
 using TradingPlatform.Data.UnitOfWork;
 
 namespace TradingPlatform.Data.Services
@@ -16,32 +19,84 @@ namespace TradingPlatform.Data.Services
         private readonly IUnitOfWork _unitOfWork;
         private readonly IBinanceWebSocketService _priceService;
         private readonly IExchangeService _exchangeService;
+        private readonly IAuditService _auditService;
         private readonly ILogger<PortfolioTransactionService> _logger;
+        private readonly TimeProvider _timeProvider;
+        private readonly decimal _priceTolerance;
+        private readonly TimeSpan _maximumPriceAge;
 
         public PortfolioTransactionService(
             IUnitOfWork unitOfWork, 
             IBinanceWebSocketService priceService,
             IExchangeService exchangeService,
-            ILogger<PortfolioTransactionService> logger)
+            IAuditService auditService,
+            ILogger<PortfolioTransactionService> logger,
+            IConfiguration configuration,
+            TimeProvider timeProvider)
         {
             _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
             _priceService = priceService ?? throw new ArgumentNullException(nameof(priceService));
             _exchangeService = exchangeService ?? throw new ArgumentNullException(nameof(exchangeService));
+            _auditService = auditService ?? throw new ArgumentNullException(nameof(auditService));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+
+            ArgumentNullException.ThrowIfNull(configuration);
+            var configuredTolerance = configuration["CryptoTrading:PriceTolerance"];
+            if (!decimal.TryParse(configuredTolerance, NumberStyles.Number, CultureInfo.InvariantCulture, out var priceTolerance)
+                || priceTolerance <= 0m
+                || priceTolerance > 1m)
+            {
+                throw new InvalidOperationException(
+                    "Configuration value 'CryptoTrading:PriceTolerance' must be a number greater than 0 and no greater than 1.");
+            }
+
+            _priceTolerance = priceTolerance;
+
+            var configuredMaxPriceAge = configuration["CryptoTrading:MaxPriceAgeSeconds"];
+            if (!int.TryParse(configuredMaxPriceAge, NumberStyles.None, CultureInfo.InvariantCulture, out var maxPriceAgeSeconds)
+                || maxPriceAgeSeconds <= 0)
+            {
+                throw new InvalidOperationException(
+                    "Configuration value 'CryptoTrading:MaxPriceAgeSeconds' must be a positive number of seconds.");
+            }
+
+            _maximumPriceAge = TimeSpan.FromSeconds(maxPriceAgeSeconds);
         }
 
         public async Task<Result<CryptoTransactionDto>> ExecuteBuyAsync(Guid accountId, string symbol, decimal quantity, decimal requestedPrice, decimal tolerancePercent, CancellationToken cancellationToken)
         {
-            if (quantity <= 0) return Result<CryptoTransactionDto>.Failure("InvalidQuantity", "Quantity must be greater than zero");
-            if (requestedPrice <= 0) return Result<CryptoTransactionDto>.Failure("InvalidPrice", "Requested price must be greater than zero");
+            if (quantity <= 0)
+            {
+                await LogFailureForAccountAsync(accountId, "CryptoPurchaseFailed", "INVALID_QUANTITY", null, cancellationToken);
+                return Result<CryptoTransactionDto>.Failure("InvalidQuantity", "Quantity must be greater than zero");
+            }
+            if (requestedPrice <= 0)
+            {
+                await LogFailureForAccountAsync(accountId, "CryptoPurchaseFailed", "INVALID_PRICE", null, cancellationToken);
+                return Result<CryptoTransactionDto>.Failure("InvalidPrice", "Requested price must be greater than zero");
+            }
 
-            var executionPriceNullable = await _priceService.GetLatestPriceAsync(symbol, cancellationToken);
-            if (!executionPriceNullable.HasValue || executionPriceNullable.Value <= 0)
-                return Result<CryptoTransactionDto>.Failure("PriceUnavailable", "Could not obtain execution price");
+            var priceResult = await GetFreshExecutionPriceAsync(symbol, cancellationToken);
+            if (!priceResult.IsSuccess)
+            {
+                await LogFailureForAccountAsync(
+                    accountId,
+                    "CryptoPurchaseFailed",
+                    priceResult.ErrorCode == "PriceStale" ? "PRICE_STALE" : "PRICE_UNAVAILABLE",
+                    null,
+                    cancellationToken);
+                return Result<CryptoTransactionDto>.Failure(
+                    priceResult.ErrorCode!,
+                    priceResult.ErrorMessage!);
+            }
 
-            var executionPrice = executionPriceNullable.Value;
+            var executionPrice = priceResult.Data!.Price;
             if (!ValidatePriceTolerance(requestedPrice, executionPrice))
-                return Result<CryptoTransactionDto>.Failure("PriceTolerance", $"Execution price differs by more than 0.01%. Requested: {requestedPrice}, Current: {executionPrice}");
+            {
+                await LogFailureForAccountAsync(accountId, "CryptoPurchaseFailed", "PRICE_TOLERANCE", null, cancellationToken);
+                return Result<CryptoTransactionDto>.Failure("PriceTolerance", FormattableString.Invariant($"Execution price differs by more than {_priceTolerance * 100m:0.####}%. Requested: {requestedPrice}, Current: {executionPrice}"));
+            }
 
             return await ExecuteBuyAsyncImpl(accountId, symbol, quantity, requestedPrice, executionPrice, cancellationToken);
         }
@@ -60,6 +115,8 @@ namespace TradingPlatform.Data.Services
                 if (account == null)
                 {
                     _logger.LogError("❌ Account NOT FOUND for ID: {AccountId}", accountId);
+                    await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(accountId, "CryptoPurchaseFailed", "ACCOUNT_NOT_FOUND", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("AccountNotFound", "Account not found");
                 }
 
@@ -70,6 +127,7 @@ namespace TradingPlatform.Data.Services
                 if (account.AvailableBalance < amountInAccountCurrency)
                 {
                     await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(account.UserId, "CryptoPurchaseFailed", "INSUFFICIENT_FUNDS", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("InsufficientFunds", "Not enough available balance");
                 }
 
@@ -80,6 +138,7 @@ namespace TradingPlatform.Data.Services
                 if (instrument == null)
                 {
                     await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(account.UserId, "CryptoPurchaseFailed", "INSTRUMENT_NOT_FOUND", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("InstrumentNotFound", $"Instrument '{symbol}' not found. Please contact admin to add this instrument.");
                 }
                 var instrumentId = instrument.Id;
@@ -150,6 +209,15 @@ namespace TradingPlatform.Data.Services
                     await _unitOfWork.Positions.UpdateAsync(updatedPosition, cancellationToken);
                 }
 
+                await _auditService.LogUserActionAsync(
+                    new Core.Models.UserAuditEvent(
+                        account.UserId,
+                        "CryptoPurchase",
+                        AuditOutcome.Succeeded,
+                        "CryptoTransaction",
+                        completedTx.Id,
+                        Details: new { symbol, quantity, transactionId = completedTx.Id }),
+                    cancellationToken);
                 await _unitOfWork.CommitAsync(cancellationToken);
 
                 var dto = new CryptoTransactionDto(
@@ -171,22 +239,44 @@ namespace TradingPlatform.Data.Services
             catch (Exception ex)
             {
                 try { await _unitOfWork.RollbackAsync(cancellationToken); } catch { }
+                await LogFailureForAccountAsync(accountId, "CryptoPurchaseFailed", "TRANSACTION_ERROR", txId, CancellationToken.None);
                 return Result<CryptoTransactionDto>.Failure("TransactionError", ex.Message);
             }
         }
 
         public async Task<Result<CryptoTransactionDto>> ExecuteSellAsync(Guid accountId, string symbol, decimal quantity, decimal requestedPrice, decimal tolerancePercent, CancellationToken cancellationToken)
         {
-            if (quantity <= 0) return Result<CryptoTransactionDto>.Failure("InvalidQuantity", "Quantity must be greater than zero");
-            if (requestedPrice <= 0) return Result<CryptoTransactionDto>.Failure("InvalidPrice", "Requested price must be greater than zero");
+            if (quantity <= 0)
+            {
+                await LogFailureForAccountAsync(accountId, "CryptoSaleFailed", "INVALID_QUANTITY", null, cancellationToken);
+                return Result<CryptoTransactionDto>.Failure("InvalidQuantity", "Quantity must be greater than zero");
+            }
+            if (requestedPrice <= 0)
+            {
+                await LogFailureForAccountAsync(accountId, "CryptoSaleFailed", "INVALID_PRICE", null, cancellationToken);
+                return Result<CryptoTransactionDto>.Failure("InvalidPrice", "Requested price must be greater than zero");
+            }
 
-            var executionPriceNullable = await _priceService.GetLatestPriceAsync(symbol, cancellationToken);
-            if (!executionPriceNullable.HasValue || executionPriceNullable.Value <= 0)
-                return Result<CryptoTransactionDto>.Failure("PriceUnavailable", "Could not obtain execution price");
+            var priceResult = await GetFreshExecutionPriceAsync(symbol, cancellationToken);
+            if (!priceResult.IsSuccess)
+            {
+                await LogFailureForAccountAsync(
+                    accountId,
+                    "CryptoSaleFailed",
+                    priceResult.ErrorCode == "PriceStale" ? "PRICE_STALE" : "PRICE_UNAVAILABLE",
+                    null,
+                    cancellationToken);
+                return Result<CryptoTransactionDto>.Failure(
+                    priceResult.ErrorCode!,
+                    priceResult.ErrorMessage!);
+            }
 
-            var executionPrice = executionPriceNullable.Value;
+            var executionPrice = priceResult.Data!.Price;
             if (!ValidatePriceTolerance(requestedPrice, executionPrice))
-                return Result<CryptoTransactionDto>.Failure("PriceTolerance", $"Execution price differs by more than 0.01%. Requested: {requestedPrice}, Current: {executionPrice}");
+            {
+                await LogFailureForAccountAsync(accountId, "CryptoSaleFailed", "PRICE_TOLERANCE", null, cancellationToken);
+                return Result<CryptoTransactionDto>.Failure("PriceTolerance", FormattableString.Invariant($"Execution price differs by more than {_priceTolerance * 100m:0.####}%. Requested: {requestedPrice}, Current: {executionPrice}"));
+            }
 
             return await ExecuteSellAsyncImpl(accountId, symbol, quantity, requestedPrice, executionPrice, cancellationToken);
         }
@@ -205,6 +295,8 @@ namespace TradingPlatform.Data.Services
                 if (account == null)
                 {
                     _logger.LogError("❌ Account NOT FOUND for ID: {AccountId}", accountId);
+                    await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(accountId, "CryptoSaleFailed", "ACCOUNT_NOT_FOUND", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("AccountNotFound", "Account not found");
                 }
 
@@ -212,6 +304,7 @@ namespace TradingPlatform.Data.Services
                 if (position == null || position.Quantity < quantity)
                 {
                     await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(account.UserId, "CryptoSaleFailed", "INSUFFICIENT_POSITION", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("InsufficientPosition", "Not enough quantity to sell");
                 }
 
@@ -227,6 +320,7 @@ namespace TradingPlatform.Data.Services
                 if (instrument == null)
                 {
                     await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(account.UserId, "CryptoSaleFailed", "INSTRUMENT_NOT_FOUND", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("InstrumentNotFound", $"Instrument '{symbol}' not found. Please contact admin to add this instrument.");
                 }
                 var instrumentId = instrument.Id;
@@ -283,6 +377,15 @@ namespace TradingPlatform.Data.Services
                         completedTx.CreatedAt),
                     cancellationToken);
 
+                await _auditService.LogUserActionAsync(
+                    new Core.Models.UserAuditEvent(
+                        account.UserId,
+                        "CryptoSale",
+                        AuditOutcome.Succeeded,
+                        "CryptoTransaction",
+                        completedTx.Id,
+                        Details: new { symbol, quantity, transactionId = completedTx.Id }),
+                    cancellationToken);
                 await _unitOfWork.CommitAsync(cancellationToken);
 
                 var dto = new CryptoTransactionDto(
@@ -304,8 +407,34 @@ namespace TradingPlatform.Data.Services
             catch (Exception ex)
             {
                 try { await _unitOfWork.RollbackAsync(cancellationToken); } catch { }
+                await LogFailureForAccountAsync(accountId, "CryptoSaleFailed", "TRANSACTION_ERROR", txId, CancellationToken.None);
                 return Result<CryptoTransactionDto>.Failure("TransactionError", ex.Message);
             }
+        }
+
+        private async Task LogFailureForAccountAsync(
+            Guid accountId,
+            string action,
+            string errorCode,
+            Guid? transactionId,
+            CancellationToken cancellationToken)
+        {
+            if (accountId == Guid.Empty)
+                return;
+
+            var account = await _unitOfWork.Accounts.GetByIdAsync(accountId, cancellationToken);
+            if (account is null || account.UserId == Guid.Empty)
+                return;
+
+            await _auditService.LogUserActionAsync(
+                new Core.Models.UserAuditEvent(
+                    account.UserId,
+                    action,
+                    AuditOutcome.Failed,
+                    "CryptoTransaction",
+                    transactionId,
+                    ErrorCode: errorCode),
+                cancellationToken);
         }
 
         public async Task<Result<PortfolioSummaryDto>> GetPortfolioAsync(Guid userId, CancellationToken cancellationToken)
@@ -361,12 +490,40 @@ namespace TradingPlatform.Data.Services
 
         private bool ValidatePriceTolerance(decimal requestedPrice, decimal executionPrice)
         {
-            const decimal TOLERANCE = 0.0001m;  
-            
             var diff = Math.Abs(requestedPrice - executionPrice);
             var relDiff = executionPrice > 0 ? diff / executionPrice : diff;
             
-            return relDiff <= TOLERANCE;
+            return relDiff <= _priceTolerance;
+        }
+
+        private async Task<Result<MarketPriceSnapshot>> GetFreshExecutionPriceAsync(
+            string symbol,
+            CancellationToken cancellationToken)
+        {
+            if (!_priceService.IsConnected)
+            {
+                return Result<MarketPriceSnapshot>.Failure(
+                    "PriceUnavailable",
+                    "Market data feed is disconnected.");
+            }
+
+            var snapshot = await _priceService.GetLatestPriceSnapshotAsync(symbol, cancellationToken);
+            if (snapshot is null || snapshot.Price <= 0m)
+            {
+                return Result<MarketPriceSnapshot>.Failure(
+                    "PriceUnavailable",
+                    "No valid market price snapshot is available.");
+            }
+
+            var age = _timeProvider.GetUtcNow() - snapshot.ObservedAtUtc;
+            if (age < TimeSpan.Zero || age > _maximumPriceAge)
+            {
+                return Result<MarketPriceSnapshot>.Failure(
+                    "PriceStale",
+                    "Market price is stale. Please retry when a fresh price is available.");
+            }
+
+            return Result<MarketPriceSnapshot>.Success(snapshot);
         }
 
 

@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using System.Text.Json;
 using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Models;
@@ -13,16 +12,16 @@ namespace TradingPlatform.Core.Services;
 public sealed class UserApprovalHandler : IUserApprovalHandler
 {
     private readonly IUserRepository _userRepository;
-    private readonly IAuditLogRepository _auditLogRepository;
+    private readonly IAuditService _auditService;
     private readonly ILogger<UserApprovalHandler> _logger;
 
     public UserApprovalHandler(
         IUserRepository userRepository,
-        IAuditLogRepository auditLogRepository,
+        IAuditService auditService,
         ILogger<UserApprovalHandler> logger)
     {
         _userRepository = userRepository;
-        _auditLogRepository = auditLogRepository;
+        _auditService = auditService;
         _logger = logger;
     }
 
@@ -60,29 +59,20 @@ public sealed class UserApprovalHandler : IUserApprovalHandler
             userId);
 
         // Log the deletion with full audit trail
-        var detailsObj = new
-        {
-            userId = userId,
-            reason = request.Reason,
-            requestedBy = request.RequestedByAdminId,
-            approvedBy = approvedByAdminId,
-            executedAt = DateTimeOffset.UtcNow,
-            userEmail = user.Email,
-            userName = user.UserName
-        };
-
-        var auditLog = new AuditLog(
-            Id: Guid.NewGuid(),
-            AdminId: approvedByAdminId,
-            Action: "USER_DELETE",
-            EntityType: "User",
-            EntityId: userId,
-            Details: JsonSerializer.Serialize(detailsObj, new JsonSerializerOptions { WriteIndented = true }),
-            IpAddress: "N/A",
-            CreatedAtUtc: DateTimeOffset.UtcNow
-        );
-
-        await _auditLogRepository.AddAsync(auditLog, cancellationToken);
+        await _auditService.LogAdminActionAsync(
+            new AdminAuditEvent(
+                approvedByAdminId,
+                AdminAuditAction.UserDeleted,
+                AuditOutcome.Succeeded,
+                TargetType: "User",
+                TargetId: userId,
+                RequestId: request.Id,
+                Details: new
+                {
+                    reason = request.Reason,
+                    requestedBy = request.RequestedByAdminId
+                }),
+            cancellationToken);
 
         _logger.LogInformation(
             "Audit log created for user deletion: {UserId} by admin {ApprovedByAdminId}",

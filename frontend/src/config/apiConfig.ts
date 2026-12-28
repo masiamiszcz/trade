@@ -77,7 +77,13 @@ export const API_CONFIG = {
     auth: {
       login: '/user/login',
       register: '/user/register',
+      registerVerifyEmail: '/user/register/verify-email',
+      registerResendEmail: '/user/register/resend-email',
       logout: '/user/logout',
+      twoFactorSetup: '/user/2fa-setup',
+      twoFactorEnable: '/user/2fa-enable',
+      twoFactorStatus: '/user/2fa-status',
+      backupCodesRegenerate: '/user/backup-codes/regenerate',
     },
 
     // ==================== ADMIN AUTHENTICATION ====================
@@ -88,6 +94,9 @@ export const API_CONFIG = {
       invite: '/auth/admin/invite',
       verify2fa: '/auth/admin/verify-2fa',
       backup2faRegenerate: '/auth/admin/backup-codes/regenerate',
+      twoFactorStatus: '/auth/admin/2fa-status',
+      authenticatorReplacement: '/auth/admin/authenticator-replacement',
+      authenticatorReplacementConfirm: '/auth/admin/authenticator-replacement/confirm',
       setup2faGenerate: '/auth/admin/setup-2fa/generate',
       setup2faEnable: '/auth/admin/setup-2fa/enable',
       setup2faDisable: '/auth/admin/setup-2fa/disable',
@@ -187,6 +196,8 @@ export const API_CONFIG = {
     byId: (id: string) => `/admin/approvals/${id}`,
     approve: (id: string) => `/admin/approvals/${id}/approve`,
     reject: (id: string) => `/admin/approvals/${id}/reject`,
+    comments: (id: string) => `/admin/approvals/${id}/comments`,
+    addComment: (id: string) => `/admin/approvals/${id}/comment`,
     },
 
     // ==================== ADMIN: USER MANAGEMENT ====================

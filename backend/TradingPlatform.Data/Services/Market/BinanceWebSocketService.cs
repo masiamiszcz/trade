@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,7 @@ public class BinanceWebSocketService : BackgroundService, IBinanceWebSocketServi
     private readonly Channel<Trade> _channel;
     private readonly BinanceSettings _settings;
     private readonly IStartupLoadCoordinator _startupLoadCoordinator;
+    private int _isConnected;
 
     // ✅ FIX: Cache prices per symbol (not single price for all symbols)
     private readonly Dictionary<string, MarketPriceSnapshot> _priceCache = new();
@@ -38,6 +40,12 @@ public class BinanceWebSocketService : BackgroundService, IBinanceWebSocketServi
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!_settings.WebSocketEnabled)
+        {
+            _logger.LogInformation("Binance WebSocket is disabled in configuration. Skipping connection.");
+            return;
+        }
+
         _logger.LogInformation("🚀 Binance WS Service waiting for startup data load to complete...");
 
         try
@@ -93,61 +101,68 @@ public class BinanceWebSocketService : BackgroundService, IBinanceWebSocketServi
 
         _logger.LogInformation("🔌 Connecting to Binance: {Url}", url);
 
-        await socket.ConnectAsync(new Uri(url), token);
-
-        _logger.LogInformation("✅ Connected to Binance WS");
-
-        var buffer = new byte[8192];
-
-        while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
+        try
         {
-            using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            receiveCts.CancelAfter(_settings.MessageTimeout);
+            await socket.ConnectAsync(new Uri(url), token);
+            Volatile.Write(ref _isConnected, 1);
+            _logger.LogInformation("✅ Connected to Binance WS");
 
-            try
+            var buffer = new byte[8192];
+
+            while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
             {
-                var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), receiveCts.Token);
+                using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                receiveCts.CancelAfter(_settings.MessageTimeout);
 
-                if (result.MessageType == WebSocketMessageType.Text)
+                try
                 {
-                    var json = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                    var wrapper = JsonSerializer.Deserialize<BinanceStreamResponseDto>(json);
-                    var dto = wrapper?.data ?? JsonSerializer.Deserialize<BinanceTradeDto>(json);
+                    var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), receiveCts.Token);
 
-                    if (dto is null)
+                    if (result.MessageType == WebSocketMessageType.Text)
                     {
-                        _logger.LogWarning("⚠️ Binance trade payload could not be parsed: {Json}", json);
-                        continue;
-                    }
+                        var json = Encoding.UTF8.GetString(buffer, 0, result.Count);
+                        var wrapper = JsonSerializer.Deserialize<BinanceStreamResponseDto>(json);
+                        var dto = wrapper?.data ?? JsonSerializer.Deserialize<BinanceTradeDto>(json);
 
-                    var trade = TradeMapper.Map(dto);
-                    // ✅ FIX: Update price cache for this specific symbol (thread-safe)
-                    // Always normalize symbol to UPPERCASE to avoid cache misses
-                    var normalizedSymbol = trade.Symbol.Trim().ToUpperInvariant();
-                    lock (_priceCache)
-                    {
-                        _priceCache[normalizedSymbol] = new MarketPriceSnapshot(
-                            trade.Price,
-                            new DateTimeOffset(DateTime.SpecifyKind(trade.Timestamp, DateTimeKind.Utc)));
+                        if (dto is null)
+                        {
+                            _logger.LogWarning("⚠️ Binance trade payload could not be parsed: {Json}", json);
+                            continue;
+                        }
+
+                        var trade = TradeMapper.Map(dto);
+                        // ✅ FIX: Update price cache for this specific symbol (thread-safe)
+                        // Always normalize symbol to UPPERCASE to avoid cache misses
+                        var normalizedSymbol = trade.Symbol.Trim().ToUpperInvariant();
+                        lock (_priceCache)
+                        {
+                            _priceCache[normalizedSymbol] = new MarketPriceSnapshot(
+                                trade.Price,
+                                new DateTimeOffset(DateTime.SpecifyKind(trade.Timestamp, DateTimeKind.Utc)));
+                        }
+                        await _marketProcessor.HandleAsync(trade);
+                        await _channel.Writer.WriteAsync(trade);
                     }
-                    await _marketProcessor.HandleAsync(trade);
-                    await _channel.Writer.WriteAsync(trade);
+                    else if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        _logger.LogWarning("⚠️ Binance closed connection");
+                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed by client", token);
+                    }
                 }
-                else if (result.MessageType == WebSocketMessageType.Close)
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
-                    _logger.LogWarning("⚠️ Binance closed connection");
-                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed by client", token);
+                    _logger.LogWarning("⌛ Binance WS read timeout reached after {Timeout}ms", _settings.MessageTimeout);
+                    return;
                 }
             }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
-            {
-                _logger.LogWarning("⌛ Binance WS read timeout reached after {Timeout}ms", _settings.MessageTimeout);
-                return;
-            }
+        }
+        finally
+        {
+            Volatile.Write(ref _isConnected, 0);
         }
     }
 
-    public bool IsConnected => true; // WebSocket service is always considered connected when running
+    public bool IsConnected => Volatile.Read(ref _isConnected) == 1;
 
     public Task<decimal?> GetLatestPriceAsync(string symbol, CancellationToken cancellationToken = default)
     {

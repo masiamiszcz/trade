@@ -1,10 +1,10 @@
 using System.Text;
+using System.IdentityModel.Tokens.Jwt;
 using AutoMapper;
 using FluentValidation.AspNetCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Authorization;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 using TradingPlatform.Api.Middleware;
@@ -14,7 +14,6 @@ using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Mapping;
 using TradingPlatform.Core.Models;
 using TradingPlatform.Core.Services;
-using TradingPlatform.Data.Context;
 using TradingPlatform.Data.Extensions;
 using TradingPlatform.Data.Mapping;
 using TradingPlatform.Api.Extensions;
@@ -28,7 +27,10 @@ builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"))
 
 builder.Services.AddValidators();
 builder.Services.AddFluentValidationAutoValidation();
-builder.Services.AddAutoMapper(typeof(MappingProfile), typeof(DataMappingProfile));
+builder.Services.AddAutoMapper(
+    configuration => configuration.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"],
+    typeof(MappingProfile).Assembly,
+    typeof(DataMappingProfile).Assembly);
 
 builder.Services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();
 
@@ -46,14 +48,16 @@ builder.Services.AddControllers(options =>
 
 builder.Services.AddCors(options =>
 {
+    var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+    if (allowedOrigins is null || allowedOrigins.Length == 0)
+    {
+        throw new InvalidOperationException("At least one CORS origin must be configured.");
+    }
+
     options.AddPolicy("Frontend", policy =>
     {
         policy
-            .WithOrigins(
-                "http://localhost",
-                "http://127.0.0.1",
-                "http://localhost:3000",
-                "http://127.0.0.1:3000")
+            .WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials();
@@ -92,6 +96,13 @@ builder.Services.AddAuthentication(options =>
     {
         OnTokenValidated = async context =>
         {
+            var tokenId = context.Principal?.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+            if (!Guid.TryParse(tokenId, out _))
+            {
+                context.Fail("Invalid token ID");
+                return;
+            }
+
             // 1. Extract userId from 'sub' claim
             var userIdClaim = context.Principal?.FindFirst("sub")?.Value;
             if (string.IsNullOrEmpty(userIdClaim))
@@ -113,6 +124,14 @@ builder.Services.AddAuthentication(options =>
 
             try
             {
+                var redisSessionService = context.HttpContext.RequestServices
+                    .GetRequiredService<IRedisSessionService>();
+                if (await redisSessionService.IsTokenRevokedAsync(tokenId!, context.HttpContext.RequestAborted))
+                {
+                    context.Fail("Token revoked");
+                    return;
+                }
+
                 User? user = null;
 
                 if (isAdmin)
@@ -174,6 +193,9 @@ builder.Services.AddHttpContextAccessor();
 var redisConnection = builder.Configuration.GetConnectionString("Redis")
     ?? throw new InvalidOperationException(
         "Redis connection string is not configured. Add 'ConnectionStrings:Redis' to appsettings.json");
+var tokenRevocationRedisConnection = builder.Configuration.GetConnectionString("TokenRevocationRedis")
+    ?? throw new InvalidOperationException(
+        "Token revocation Redis connection string is not configured.");
 
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 {
@@ -185,12 +207,30 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
     catch (Exception ex)
     {
         throw new InvalidOperationException(
-            $"Failed to connect to Redis at {redisConnection}. Make sure Redis is running.", ex);
+            "Failed to connect to Redis. Check configuration and service health.", ex);
+    }
+});
+
+builder.Services.AddKeyedSingleton<IConnectionMultiplexer>("token-revocation", (sp, _) =>
+{
+    try
+    {
+        return ConnectionMultiplexer.Connect(tokenRevocationRedisConnection);
+    }
+    catch (Exception ex)
+    {
+        throw new InvalidOperationException(
+            "Failed to connect to token revocation Redis. Check configuration and service health.", ex);
     }
 });
 
 // Register Redis session service for 2FA
-builder.Services.AddScoped<IRedisSessionService, RedisSessionService>();
+builder.Services.AddScoped<IRedisSessionService>(sp => new RedisSessionService(
+    sp.GetRequiredService<IConnectionMultiplexer>(),
+    sp.GetRequiredKeyedService<IConnectionMultiplexer>("token-revocation"),
+    sp.GetRequiredService<ILogger<RedisSessionService>>()));
+builder.Services.AddScoped<IUserRegistrationVerificationStore>(sp =>
+    new RedisUserRegistrationVerificationStore(sp.GetRequiredService<IConnectionMultiplexer>()));
 
 builder.Services.AddHealthChecks()
     .AddDbContextCheck<TradingPlatform.Data.Context.TradingPlatformDbContext>();
@@ -212,32 +252,12 @@ app.UseAuthorization();
 
 app.MapHub<CryptoPricesHub>("/hubs/prices").RequireCors("Frontend");
 
-// Apply migrations on startup
-using (var scope = app.Services.CreateScope())
-{
-    var dbContext = scope.ServiceProvider.GetRequiredService<TradingPlatformDbContext>();
-    dbContext.Database.Migrate();
-}
-
 app.MapControllers();
 
 // Map health checks
 app.MapHealthChecks("/health");
 
-// Run database migrations in background
-_ = Task.Run(async () =>
-{
-    try
-    {
-        await app.Services.ApplyDatabaseMigrationsAsync();
-    }
-    catch (Exception ex)
-    {
-        // Log error but don't crash the app
-        var logger = app.Services.GetRequiredService<ILogger<Program>>();
-        logger.LogError(ex, "Failed to apply database migrations");
-    }
-});
+await app.Services.ApplyDatabaseMigrationsAsync();
 
 app.Run();
 

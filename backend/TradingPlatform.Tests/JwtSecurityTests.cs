@@ -37,6 +37,16 @@ public class JwtSecurityTests
         _tokenGenerator = new JwtTokenGenerator(_jwtSettingsOptions);
     }
 
+    [Fact]
+    public void GenerateToken_IncludesUniqueTokenIdentifier()
+    {
+        var firstClaims = ExtractClaims(_tokenGenerator.GenerateToken(CreateTestUser()));
+        var secondClaims = ExtractClaims(_tokenGenerator.GenerateToken(CreateTestUser()));
+
+        Assert.True(Guid.TryParse(firstClaims["jti"], out _));
+        Assert.NotEqual(firstClaims["jti"], secondClaims["jti"]);
+    }
+
     // ============ CRITICAL SECURITY TESTS ============
 
     /// <summary>

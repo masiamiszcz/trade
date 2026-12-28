@@ -8,8 +8,9 @@ namespace TradingPlatform.Core.Interfaces;
 /// 2FA is optional but required to complete registration flow
 /// 
 /// REGISTRATION FLOW:
-/// 1. RegisterInitialAsync(data) → returns temp token + QR code (NO USER IN DB YET)
-/// 2. RegisterCompleteAsync(code) → verifies 2FA code, CREATES USER in DB, returns final token
+/// 1. RegisterInitialAsync(data) → sends email confirmation link (NO USER IN DB YET)
+/// 2. ConfirmRegistrationEmailAsync(token) → returns temp token + QR code
+/// 3. RegisterCompleteInternalAsync(sessionId, code) → verifies 2FA and creates the user
 /// 
 /// LOGIN FLOW:
 /// 1. LoginInitialAsync(username, password) → verifies password
@@ -20,12 +21,10 @@ namespace TradingPlatform.Core.Interfaces;
 public interface IUserAuthService
 {
     /// <summary>
-    /// STEP 1: User provides registration data
-    /// Validates input, generates TOTP secret and backup codes
-    /// ⚠️ Does NOT create user in database yet!
-    /// Returns temp token (5 min) so user can verify 2FA code
+    /// STEP 1: Validate registration data and send the email confirmation link.
+    /// Does not create a database user or 2FA session.
     /// </summary>
-    Task<UserRegistrationInitialResponse> RegisterInitialAsync(
+    Task<UserRegistrationEmailSentResponse> RegisterInitialAsync(
         string username,
         string email,
         string firstName,
@@ -35,7 +34,21 @@ public interface IUserAuthService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// STEP 2: User provides 2FA code from authenticator
+    /// STEP 2: Consume the one-time email token and start the 2FA setup session.
+    /// </summary>
+    Task<UserRegistrationInitialResponse> ConfirmRegistrationEmailAsync(
+        string token,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Resend a confirmation link for an active pending registration.
+    /// </summary>
+    Task<UserRegistrationEmailSentResponse> ResendRegistrationConfirmationAsync(
+        Guid registrationId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// STEP 3: User provides 2FA code from authenticator
     /// Verifies 2FA code against the secret
     /// If valid: CREATES USER in database, saves encrypted TOTP secret, creates main account
     /// Returns final JWT token (60 min) - user is now fully registered and authenticated
@@ -46,11 +59,8 @@ public interface IUserAuthService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// STEP 2 (Internal variant): User provides 2FA code from authenticator
-    /// <summary>
-    /// Registration STEP 2 (sessionId variant): Verify 2FA code and create user
-    /// Retrieves password + backup codes from Redis using sessionId
-    /// ✅ SECURE: Sensitive data never leaves server memory
+    /// Registration STEP 3 (sessionId variant): Verify 2FA code and create user.
+    /// Retrieves the password hash and backup codes from Redis using sessionId.
     /// </summary>
     Task<UserRegistrationCompleteResponse> RegisterCompleteInternalAsync(
         Guid userId,
@@ -64,12 +74,8 @@ public interface IUserAuthService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Registration STEP 2 (full param variant): Verify 2FA code and create user
-    /// Takes all parameters explicitly; used internally by sessionId overload
-    /// Called by controller after extracting user data from JWT token claims
-    /// Verifies 2FA code against the secret
-    /// If valid: CREATES USER in database, saves encrypted TOTP secret, creates main account
-    /// Returns final JWT token (60 min) - user is now fully registered and authenticated
+    /// Registration STEP 3 (full parameter variant): Verify 2FA code and create user.
+    /// Used internally by the sessionId overload after loading registration data from Redis.
     /// </summary>
     Task<UserRegistrationCompleteResponse> RegisterCompleteInternalAsync(
         Guid userId,
@@ -81,8 +87,9 @@ public interface IUserAuthService
         string code,
         string sessionId,
         List<string> backupCodes,
-        string password,
-        CancellationToken cancellationToken = default);
+        string passwordHash,
+        CancellationToken cancellationToken = default,
+        Guid? processId = null);
 
     /// <summary>
     /// Login STEP 1: User provides username/email and password
@@ -135,6 +142,7 @@ public interface IUserAuthService
     /// </summary>
     Task<UserTwoFactorSetupResponse> Setup2FAGenerateAsync(
         Guid userId,
+        string currentCode,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -166,6 +174,11 @@ public interface IUserAuthService
     /// </summary>
     Task<UserTwoFactorStatusResponse> Get2FAStatusAsync(
         Guid userId,
+        CancellationToken cancellationToken = default);
+
+    Task<List<string>> RegenerateBackupCodesAsync(
+        Guid userId,
+        string code,
         CancellationToken cancellationToken = default);
 
     /// <summary>

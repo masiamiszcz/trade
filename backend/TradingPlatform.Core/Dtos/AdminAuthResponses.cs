@@ -84,6 +84,11 @@ public sealed record AdminTwoFactorCompleteResponse(
     string Message
 );
 
+public sealed record AdminTwoFactorStatusResponse(
+    bool TwoFactorEnabled,
+    int RemainingBackupCodes
+);
+
 /// <summary>
 /// Response when admin disables 2FA
 /// Admin can re-enable anytime
@@ -96,19 +101,15 @@ public sealed record AdminTwoFactorDisableResponse(
 );
 
 /// <summary>
-/// Response when super admin invites a new admin
-/// The token should be sent to admin via email
+/// Non-sensitive confirmation returned after the SMTP server accepts an admin invitation email.
 /// </summary>
 public sealed record AdminInvitationResponse(
-    /// <summary>32-char invitation token (to be sent in email link)</summary>
-    string Token,
     /// <summary>Email address for reference</summary>
     string Email,
-    /// <summary>When the token expires (ISO 8601 format)</summary>
-    string ExpiresAt,
-    /// <summary>Full invitation URL for email</summary>
-    string InvitationUrl
-);
+    /// <summary>When the invitation expires</summary>
+    DateTimeOffset ExpiresAt,
+    /// <summary>Non-sensitive delivery status</summary>
+    string Message);
 
 /// <summary>
 /// Standard error response

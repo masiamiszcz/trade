@@ -2,16 +2,19 @@
 namespace TradingPlatform.Core.Models;
 
 /// <summary>
-/// Domain model representing an immutable audit log entry.
-/// Used to track all administrative actions for compliance and security.
+/// Domain model representing an immutable user audit log entry.
 /// Each entry is created once and never modified (append-only log).
 /// </summary>
 public sealed record AuditLog(
     Guid Id,
-    Guid AdminId,
+    Guid UserId,
     string Action,
+    TradingPlatform.Core.Enums.AuditOutcome Outcome,
     string? EntityType,
     Guid? EntityId,
+    Guid ProcessId,
+    string? ErrorCode,
     string Details,
-    string IpAddress,
+    string? IpAddress,
+    string? UserAgent,
     DateTimeOffset CreatedAtUtc);

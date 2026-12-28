@@ -12,6 +12,8 @@ export interface UserListItem {
   role: string;
   status: string;
   createdAtUtc: string;
+  isBlocked: boolean;
+  blockedUntilUtc: string | null;
 }
 
 export interface GetUsersResponse {
@@ -21,54 +23,59 @@ export interface GetUsersResponse {
 export const useGetUsers = () => {
   const { token } = useAdminAuth();
   const [users, setUsers] = useState<UserListItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const prevUsersRef = useRef<string>(''); // ✅ MEMO: Track previous data
+  const prevUsersRef = useRef<string>('');
+  const hasLoadedRef = useRef(false);
+  const requestInFlightRef = useRef(false);
 
   const fetchUsers = useCallback(async () => {
     if (!token) {
       setError('Not authenticated');
+      hasLoadedRef.current = true;
+      setLoading(false);
       return;
     }
 
-    setLoading(true);
+    if (requestInFlightRef.current) return;
+    requestInFlightRef.current = true;
+
+    const isInitialLoad = !hasLoadedRef.current;
+    if (isInitialLoad) setLoading(true);
     setError(null);
 
     try {
-      const data: UserListItem[] = await httpClient.fetch<UserListItem[]>({
+      const data = await httpClient.fetch<UserListItem[] | GetUsersResponse>({
         url: API_CONFIG.endpoints.adminUsers.all,
         method: 'GET',
       });
+      const newUsers = Array.isArray(data) ? data : data?.$values;
+      if (!Array.isArray(newUsers)) {
+        throw new Error('Nieprawidłowa odpowiedź podczas pobierania użytkowników.');
+      }
 
-      const newUsersStr = JSON.stringify(data);
-      
-      // ✅ MEMO: Only update state if data actually changed
+      const newUsersStr = JSON.stringify(newUsers);
       if (newUsersStr !== prevUsersRef.current) {
-        console.log('📝 Users CHANGED:', data.length, 'records - updating component');
         prevUsersRef.current = newUsersStr;
-        setUsers(Array.isArray(data) ? data : []);
-      } else {
-        console.log('🔄 Users unchanged - NOT re-rendering component');
+        setUsers(newUsers);
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch users';
+      const message = err instanceof Error ? err.message : 'Nie udało się pobrać użytkowników.';
       setError(message);
       console.error('Error fetching users:', err);
     } finally {
-      setLoading(false);
+      requestInFlightRef.current = false;
+      if (isInitialLoad) {
+        hasLoadedRef.current = true;
+        setLoading(false);
+      }
     }
   }, [token]);
 
-  // ✅ AUTO-REFRESH: Fetch every 10 seconds for FRESH data
   useEffect(() => {
-    console.log('🎯 useEffect triggered - fetching users');
     fetchUsers();
-    
-    const refreshInterval = setInterval(() => {
-      console.log('🔄 Auto-refresh triggered for users');
-      fetchUsers();
-    }, 10000); // 10 seconds
-    
+
+    const refreshInterval = window.setInterval(fetchUsers, 10000);
     return () => clearInterval(refreshInterval);
   }, [fetchUsers]);
 

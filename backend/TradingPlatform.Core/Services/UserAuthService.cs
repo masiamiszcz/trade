@@ -2,10 +2,14 @@ using AutoMapper;
 using FluentValidation;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using TradingPlatform.Core.Dtos;
 using TradingPlatform.Core.Enums;
+using TradingPlatform.Core.Exceptions;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Models;
 
@@ -20,8 +24,9 @@ namespace TradingPlatform.Data.Services;
 /// - Admin 2FA is mandatory after registration (login fails without it)
 /// 
 /// REGISTRATION FLOW:
-/// 1. RegisterInitialAsync() → validate, generate secret, return QR (NO USER IN DB)
-/// 2. RegisterCompleteAsync() → verify code, CREATE USER, return final token
+/// 1. RegisterInitialAsync() → validate and send an email confirmation link (NO USER IN DB)
+/// 2. ConfirmRegistrationEmailAsync() → consume the link and return the 2FA setup QR
+/// 3. RegisterCompleteInternalAsync() → verify 2FA, CREATE USER, return final token
 /// </summary>
 public sealed class UserAuthService : IUserAuthService
 {
@@ -31,17 +36,26 @@ public sealed class UserAuthService : IUserAuthService
     private readonly IEncryptionService _encryptionService;
     private readonly IJwtTokenGenerator _jwtTokenGenerator;
     private readonly IRedisSessionService _redisSessionService;
+    private readonly IUserRegistrationVerificationStore _registrationVerificationStore;
+    private readonly IUserRegistrationEmailService _registrationEmailService;
     private readonly IValidator<RegisterRequest> _registerValidator;
     private readonly IMapper _mapper;
     private readonly PasswordHasher<User> _passwordHasher = new();
     private readonly ILogger<UserAuthService> _logger;
     private readonly IHttpContextAccessor _httpContextAccessor;
-    private readonly IAuditLogRepository _auditLogRepository;
+    private readonly IAuditService _auditService;
 
     // Constants for rate limiting
     private const int MaxFailedAttempts = 5;
     private const int LockoutDurationSeconds = 300; // 5 minutes
     private const int SessionTimeoutSeconds = 600; // 10 minutes
+    private const int EmailVerificationTimeoutSeconds = 86400; // 24 hours
+    private const int EmailResendCooldownSeconds = 60;
+    private const int RegistrationIpAttemptLimit = 10;
+    private const int RegistrationIpAttemptWindowSeconds = 3600;
+    private const int LoginIpAttemptLimit = 30;
+    private const int LoginIdentityAttemptLimit = 10;
+    private const int LoginAttemptWindowSeconds = 900;
 
     public UserAuthService(
         IUserRepository userRepository,
@@ -50,11 +64,13 @@ public sealed class UserAuthService : IUserAuthService
         IEncryptionService encryptionService,
         IJwtTokenGenerator jwtTokenGenerator,
         IRedisSessionService redisSessionService,
+        IUserRegistrationVerificationStore registrationVerificationStore,
+        IUserRegistrationEmailService registrationEmailService,
         IValidator<RegisterRequest> registerValidator,
         IMapper mapper,
         ILogger<UserAuthService> logger,
         IHttpContextAccessor httpContextAccessor,
-        IAuditLogRepository auditLogRepository)
+        IAuditService auditService)
     {
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _accountService = accountService ?? throw new ArgumentNullException(nameof(accountService));
@@ -62,11 +78,13 @@ public sealed class UserAuthService : IUserAuthService
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
         _jwtTokenGenerator = jwtTokenGenerator ?? throw new ArgumentNullException(nameof(jwtTokenGenerator));
         _redisSessionService = redisSessionService ?? throw new ArgumentNullException(nameof(redisSessionService));
+        _registrationVerificationStore = registrationVerificationStore ?? throw new ArgumentNullException(nameof(registrationVerificationStore));
+        _registrationEmailService = registrationEmailService ?? throw new ArgumentNullException(nameof(registrationEmailService));
         _registerValidator = registerValidator ?? throw new ArgumentNullException(nameof(registerValidator));
         _mapper = mapper ?? throw new ArgumentNullException(nameof(mapper));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _httpContextAccessor = httpContextAccessor ?? throw new ArgumentNullException(nameof(httpContextAccessor));
-        _auditLogRepository = auditLogRepository ?? throw new ArgumentNullException(nameof(auditLogRepository));
+        _auditService = auditService ?? throw new ArgumentNullException(nameof(auditService));
     }
 
     private string GetRequestIpAddress() =>
@@ -81,32 +99,75 @@ public sealed class UserAuthService : IUserAuthService
         string? entityType,
         Guid? entityId,
         string details,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? subjectIdentifier = null,
+        Guid? processId = null)
     {
-        var log = new AuditLog(
-            Id: Guid.NewGuid(),
-            AdminId: actorId,
-            Action: action,
-            EntityType: entityType,
-            EntityId: entityId,
-            Details: details,
-            IpAddress: GetRequestIpAddress(),
-            CreatedAtUtc: DateTimeOffset.UtcNow);
+        var (registrationAction, outcome) = action switch
+        {
+            "USER_LOGIN_FAILED" => (RegistrationAuditAction.LoginFailed, AuditOutcome.Failed),
+            "USER_LOGIN_STEP1_SUCCESS" => (RegistrationAuditAction.LoginStepSucceeded, AuditOutcome.Succeeded),
+            "USER_LOGIN_SUCCESS" => (RegistrationAuditAction.LoginSucceeded, AuditOutcome.Succeeded),
+            "USER_2FA_VERIFY_FAILED" => (RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed),
+            "USER_2FA_VERIFY_SUCCESS" => (RegistrationAuditAction.TwoFactorVerificationSucceeded, AuditOutcome.Succeeded),
+            "USER_LOGOUT_SUCCESS" => (RegistrationAuditAction.LogoutSucceeded, AuditOutcome.Succeeded),
+            _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Unsupported registration audit action.")
+        };
 
-        await _auditLogRepository.AddAsync(log, cancellationToken);
-        await _auditLogRepository.SaveChangesAsync(cancellationToken);
+        await LogRegistrationEventAsync(
+            actorId == Guid.Empty ? null : actorId,
+            registrationAction,
+            outcome,
+            subjectIdentifier,
+            null,
+            new { EntityType = entityType, EntityId = entityId, Message = details },
+            cancellationToken,
+            processId);
+    }
+
+    private Task LogRegistrationEventAsync(
+        Guid? userId,
+        RegistrationAuditAction action,
+        AuditOutcome outcome,
+        string? subjectIdentifier,
+        string? errorCode,
+        object? details,
+        CancellationToken cancellationToken,
+        Guid? processId = null)
+        => _auditService.LogRegistrationAsync(
+            new RegistrationAuditEvent(
+                userId,
+                processId,
+                action,
+                outcome,
+                SubjectIdentifier: subjectIdentifier,
+                IpAddress: GetRequestIpAddress(),
+                UserAgent: GetRequestUserAgent(),
+                ErrorCode: errorCode,
+                Details: details),
+            cancellationToken);
+
+    private async Task CleanupRegistrationSessionsAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        foreach (var id in new[] { sessionId, $"2fa_session:{sessionId}" })
+        {
+            try
+            {
+                await _redisSessionService.DeleteSessionAsync(id, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error cleaning up registration session {SessionId}", id);
+            }
+        }
     }
 
     /// <summary>
     /// REGISTRATION STEP 1:
-    /// User provides registration data (username, email, password, etc.)
-    /// - Validates input
-    /// - Generates TOTP secret
-    /// - Generates QR code and backup codes
-    /// - ⚠️ DOES NOT create user in database
-    /// - Returns temp token (5 min) for 2FA verification step
+    /// Validate registration data and send a one-time email confirmation link.
+    /// No TOTP secret, temporary JWT, or database user is created at this stage.
     /// </summary>
-    public async Task<UserRegistrationInitialResponse> RegisterInitialAsync(
+    public async Task<UserRegistrationEmailSentResponse> RegisterInitialAsync(
         string username,
         string email,
         string firstName,
@@ -115,13 +176,34 @@ public sealed class UserAuthService : IUserAuthService
         string baseCurrency,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(username))
-            throw new ArgumentException("Username is required", nameof(username));
-        if (string.IsNullOrWhiteSpace(email))
-            throw new ArgumentException("Email is required", nameof(email));
-        if (string.IsNullOrWhiteSpace(password))
-            throw new ArgumentException("Password is required", nameof(password));
+        var processId = Guid.NewGuid();
+        await LogRegistrationEventAsync(
+            null,
+            RegistrationAuditAction.RegistrationStarted,
+            AuditOutcome.Started,
+            email,
+            null,
+            null,
+            cancellationToken,
+            processId);
 
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "USERNAME_REQUIRED", null, cancellationToken, processId);
+            throw new ArgumentException("Username is required", nameof(username));
+        }
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, null, "EMAIL_REQUIRED", null, cancellationToken, processId);
+            throw new ArgumentException("Email is required", nameof(email));
+        }
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "PASSWORD_REQUIRED", null, cancellationToken, processId);
+            throw new ArgumentException("Password is required", nameof(password));
+        }
+
+        Guid? registrationId = null;
         try
         {
             // Validate registration data using FluentValidation
@@ -157,67 +239,16 @@ public sealed class UserAuthService : IUserAuthService
                 throw new InvalidOperationException("Email is already registered");
             }
 
-            // Generate TOTP secret
-            var secretDto = _twoFactorService.GenerateSecret();
-            
-            // Generate backup codes
-            var backupCodes = _twoFactorService.GenerateBackupCodes();
+            var hashedIpAddress = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes(GetRequestIpAddress()))).ToLowerInvariant();
+            var registrationAttempts = await _redisSessionService.IncrementCounterAsync(
+                $"auth:user-registration:ip:{hashedIpAddress}",
+                RegistrationIpAttemptWindowSeconds,
+                cancellationToken);
+            if (registrationAttempts > RegistrationIpAttemptLimit)
+                throw new InvalidOperationException("Too many registration attempts. Please try again later.");
 
-            // Create session ID for this registration attempt
-            var sessionId = Guid.NewGuid().ToString();
             var tempUserId = Guid.NewGuid();
-
-            // 🔐 SECURITY: Store all session data in Redis (NOT in JWT!)
-            // This includes:
-            // - TOTP secret (for verification) - stored in 2fa_session:{sessionId}
-            // - Backup codes (shown to user, then hashed in DB)
-            // - Password (hashed immediately after verification, then deleted from Redis)
-            // - Registration data (username, email, firstName, lastName, baseCurrency)
-            // 
-            // This approach:
-            // 1. Keeps sensitive data off the network (not in JWT)
-            // 2. Keeps data encrypted in transit (Redis connection is internal)
-            // 3. Auto-cleanup after 10 minutes (TTL)
-            // 4. Password never stored persistently
-            
-            // Store registration data as JSON (stored in TotpSecret field as JSON string)
-            var registrationData = new
-            {
-                UserId = tempUserId,
-                Username = username.Trim(),
-                Email = email.Trim(),
-                FirstName = firstName.Trim(),
-                LastName = lastName.Trim(),
-                BaseCurrency = baseCurrency.ToUpper(),
-                RegistrationStep = "pending_2fa",
-                CreatedAt = DateTimeOffset.UtcNow
-            };
-            var registrationJson = System.Text.Json.JsonSerializer.Serialize(registrationData);
-
-            // Main registration session - stores registration data
-            await _redisSessionService.CreateSessionAsync(
-                sessionId,
-                tempUserId.ToString(),
-                registrationJson,  // ← Registration data as JSON
-                SessionTimeoutSeconds,
-                password: password, // ⚠️ Plaintext in Redis (memory only, expires 10min)
-                backupCodes: backupCodes.ToList(),
-                cancellationToken);
-
-            // Separate 2FA session - stores TOTP secret
-            await _redisSessionService.CreateSessionAsync(
-                $"2fa_session:{sessionId}",
-                tempUserId.ToString(),
-                secretDto.Secret,  // ← Actual TOTP secret
-                SessionTimeoutSeconds,
-                cancellationToken);
-
-            _logger.LogInformation(
-                "Registration STEP 1: Created Redis sessions {SessionId} with registration data + TOTP secret, " +
-                "backup codes, and password (all expire in {Timeout}s)",
-                sessionId, SessionTimeoutSeconds);
-
-            // Create temporary user object (for metadata only - not saved to DB yet)
             var tempUser = new User(
                 Id: tempUserId,
                 UserName: username.Trim(),
@@ -237,54 +268,319 @@ public sealed class UserAuthService : IUserAuthService
                 BlockReason: null,
                 DeletedAtUtc: null
             );
+            var passwordHash = _passwordHasher.HashPassword(tempUser, password);
+            registrationId = Guid.NewGuid();
+            var expiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(EmailVerificationTimeoutSeconds);
+            var verificationSecret = RandomNumberGenerator.GetBytes(32);
+            var verificationToken = $"{registrationId.Value:N}.{WebEncoders.Base64UrlEncode(verificationSecret)}";
+            var verificationTokenHash = Convert.ToHexString(SHA256.HashData(verificationSecret)).ToLowerInvariant();
+            var pendingRegistration = new PendingUserRegistration(
+                RegistrationId: registrationId.Value,
+                UserId: tempUserId,
+                Username: username.Trim(),
+                Email: email.Trim(),
+                FirstName: firstName.Trim(),
+                LastName: lastName.Trim(),
+                BaseCurrency: baseCurrency.ToUpperInvariant(),
+                PasswordHash: passwordHash,
+                ProcessId: processId,
+                CreatedAtUtc: DateTimeOffset.UtcNow,
+                ExpiresAtUtc: expiresAtUtc);
 
-            // Generate temporary token (5 min) for 2FA verification
-            // This token contains:
-            // - userId (needed for RegisterCompleteAsync)
-            // - sessionId (pointer to Redis where everything is stored)
-            // - requires_2fa claim
-            // ✅ DOES NOT contain: totp_secret, password, backup_codes
+            await _registrationVerificationStore.CreateAsync(
+                pendingRegistration,
+                verificationTokenHash,
+                TimeSpan.FromSeconds(EmailVerificationTimeoutSeconds),
+                cancellationToken);
+            await _registrationEmailService.SendConfirmationAsync(
+                pendingRegistration.Email,
+                pendingRegistration.FirstName,
+                verificationToken,
+                expiresAtUtc,
+                cancellationToken);
+
+            _logger.LogInformation(
+                "Registration confirmation sent for pending registration {RegistrationId}",
+                registrationId.Value);
+            await LogRegistrationEventAsync(
+                null,
+                RegistrationAuditAction.EmailVerificationSent,
+                AuditOutcome.Succeeded,
+                pendingRegistration.Email,
+                null,
+                new { RegistrationId = registrationId.Value },
+                cancellationToken,
+                processId);
+
+            return new UserRegistrationEmailSentResponse(
+                registrationId.Value,
+                expiresAtUtc,
+                "Wysłaliśmy link potwierdzający na podany adres e-mail.");
+        }
+        catch (ArgumentException)
+        {
+            if (registrationId.HasValue)
+                await CleanupPendingRegistrationAsync(registrationId.Value, cancellationToken);
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "REGISTRATION_VALIDATION_FAILED", null, cancellationToken, processId);
+            throw;
+        }
+        catch (InvalidOperationException)
+        {
+            if (registrationId.HasValue)
+                await CleanupPendingRegistrationAsync(registrationId.Value, cancellationToken);
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "REGISTRATION_REJECTED", null, cancellationToken, processId);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (registrationId.HasValue)
+                await CleanupPendingRegistrationAsync(registrationId.Value, cancellationToken);
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "REGISTRATION_ERROR", null, cancellationToken, processId);
+            _logger.LogError(ex, "Registration STEP 1 error for user '{Username}'", username);
+            throw new InvalidOperationException("Registration failed", ex);
+        }
+    }
+
+    public async Task<UserRegistrationInitialResponse> ConfirmRegistrationEmailAsync(
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryParseVerificationToken(token, out var registrationId, out var verificationTokenHash))
+        {
+            await LogRegistrationEventAsync(
+                null,
+                RegistrationAuditAction.EmailVerificationFailed,
+                AuditOutcome.Failed,
+                null,
+                "EMAIL_VERIFICATION_TOKEN_INVALID",
+                null,
+                cancellationToken);
+            throw new UnauthorizedAccessException("The email confirmation link is invalid or expired.");
+        }
+
+        var pending = await _registrationVerificationStore.ConsumeVerificationTokenAsync(
+            registrationId,
+            verificationTokenHash,
+            cancellationToken);
+        if (pending is null)
+        {
+            await LogRegistrationEventAsync(
+                null,
+                RegistrationAuditAction.EmailVerificationFailed,
+                AuditOutcome.Failed,
+                null,
+                "EMAIL_VERIFICATION_TOKEN_INVALID",
+                null,
+                cancellationToken);
+            throw new UnauthorizedAccessException("The email confirmation link is invalid, expired, or already used.");
+        }
+
+        string? sessionId = null;
+        try
+        {
+            if (await _userRepository.GetByUserNameAsync(pending.Username, cancellationToken) is not null ||
+                await _userRepository.GetByEmailAsync(pending.Email, cancellationToken) is not null)
+            {
+                throw new InvalidOperationException(
+                    "This username or email address is no longer available. Please start registration again.");
+            }
+
+            var secretDto = _twoFactorService.GenerateSecret();
+            var backupCodes = _twoFactorService.GenerateBackupCodes();
+            sessionId = Guid.NewGuid().ToString("N");
+            var registrationJson = JsonSerializer.Serialize(new
+            {
+                pending.UserId,
+                pending.Username,
+                pending.Email,
+                pending.FirstName,
+                pending.LastName,
+                pending.BaseCurrency,
+                pending.ProcessId,
+                EmailConfirmed = true,
+                RegistrationStep = "pending_2fa",
+                CreatedAt = pending.CreatedAtUtc
+            });
+
+            var mainSessionCreated = await _redisSessionService.CreateSessionAsync(
+                sessionId,
+                pending.UserId.ToString(),
+                registrationJson,
+                SessionTimeoutSeconds,
+                passwordHash: pending.PasswordHash,
+                backupCodes: backupCodes.ToList(),
+                ct: cancellationToken);
+            if (!mainSessionCreated)
+                throw new InvalidOperationException("Could not create the registration 2FA session.");
+
+            var totpSessionCreated = await _redisSessionService.CreateSessionAsync(
+                $"2fa_session:{sessionId}",
+                pending.UserId.ToString(),
+                secretDto.Secret,
+                SessionTimeoutSeconds,
+                cancellationToken);
+            if (!totpSessionCreated)
+                throw new InvalidOperationException("Could not create the registration TOTP session.");
+
+            var tempUser = new User(
+                Id: pending.UserId,
+                UserName: pending.Username,
+                Email: pending.Email,
+                FirstName: pending.FirstName,
+                LastName: pending.LastName,
+                Role: UserRole.User,
+                EmailConfirmed: true,
+                TwoFactorEnabled: false,
+                TwoFactorSecret: string.Empty,
+                BackupCodes: string.Empty,
+                Status: UserStatus.Active,
+                BaseCurrency: pending.BaseCurrency,
+                CreatedAtUtc: pending.CreatedAtUtc,
+                BlockedUntilUtc: null,
+                BlockReason: null,
+                DeletedAtUtc: null);
             var tempToken = _jwtTokenGenerator.GenerateToken(
                 tempUser,
                 isTempToken: true,
-                context: new TokenContext 
-                { 
+                context: new TokenContext
+                {
                     SessionId = sessionId,
                     TwoFactorRequired = true,
-                    TotpSecret = string.Empty, // ✅ EMPTY - everything is in Redis!
-                    BackupCodes = new List<string>(), // ✅ NOT included in JWT
+                    TotpSecret = string.Empty,
+                    BackupCodes = new List<string>(),
                     Password = string.Empty
                 });
 
-            _logger.LogInformation(
-                "Registration STEP 1 completed for user '{Username}' - sessionId={SessionId}, awaiting 2FA verification",
-                username, sessionId);
+            await LogRegistrationEventAsync(
+                null,
+                RegistrationAuditAction.EmailVerificationCompleted,
+                AuditOutcome.Succeeded,
+                pending.Email,
+                null,
+                new { RegistrationId = pending.RegistrationId },
+                cancellationToken,
+                pending.ProcessId);
 
             return new UserRegistrationInitialResponse(
                 Token: tempToken,
                 SessionId: sessionId,
                 QrCodeDataUrl: secretDto.QrCodeDataUrl,
                 ManualKey: secretDto.Secret,
-                BackupCodes: backupCodes.ToList(),
-                Message: "2FA is required to complete registration. Scan the QR code with Google Authenticator or similar app.");
+                Message: "Adres e-mail potwierdzony. Zeskanuj kod QR, aby skonfigurować 2FA.");
         }
-        catch (ArgumentException)
+        catch
         {
+            if (sessionId is not null)
+                await CleanupRegistrationSessionsAsync(sessionId, cancellationToken);
+            await LogRegistrationEventAsync(
+                null,
+                RegistrationAuditAction.RegistrationFailed,
+                AuditOutcome.Failed,
+                pending.Email,
+                "REGISTRATION_AFTER_EMAIL_CONFIRMATION_FAILED",
+                null,
+                cancellationToken,
+                pending.ProcessId);
             throw;
         }
-        catch (InvalidOperationException)
+    }
+
+    public async Task<UserRegistrationEmailSentResponse> ResendRegistrationConfirmationAsync(
+        Guid registrationId,
+        CancellationToken cancellationToken = default)
+    {
+        var pending = await _registrationVerificationStore.GetAsync(registrationId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("The registration has expired. Please start again.");
+
+        if (!await _registrationVerificationStore.TryAcquireResendCooldownAsync(
+                registrationId,
+                TimeSpan.FromSeconds(EmailResendCooldownSeconds),
+                cancellationToken))
         {
-            throw;
+            throw new InvalidOperationException("Please wait before requesting another confirmation email.");
         }
-        catch (Exception ex)
+
+        var verificationSecret = RandomNumberGenerator.GetBytes(32);
+        var verificationToken = $"{registrationId:N}.{WebEncoders.Base64UrlEncode(verificationSecret)}";
+        var verificationTokenHash = Convert.ToHexString(SHA256.HashData(verificationSecret)).ToLowerInvariant();
+
+        if (!await _registrationVerificationStore.UpdateVerificationTokenHashAsync(
+                registrationId,
+                verificationTokenHash,
+                cancellationToken))
         {
-            _logger.LogError(ex, "Registration STEP 1 error for user '{Username}'", username);
-            throw new InvalidOperationException("Registration failed", ex);
+            throw new UnauthorizedAccessException("The registration has expired. Please start again.");
+        }
+
+        await _registrationEmailService.SendConfirmationAsync(
+            pending.Email,
+            pending.FirstName,
+            verificationToken,
+            pending.ExpiresAtUtc,
+            cancellationToken);
+
+        await LogRegistrationEventAsync(
+            null,
+            RegistrationAuditAction.EmailVerificationSent,
+            AuditOutcome.Succeeded,
+            pending.Email,
+            null,
+            new { RegistrationId = registrationId, Resent = true },
+            cancellationToken,
+            pending.ProcessId);
+
+        return new UserRegistrationEmailSentResponse(
+            registrationId,
+            pending.ExpiresAtUtc,
+            "Jeśli rejestracja nadal oczekuje na potwierdzenie, wysłaliśmy nowy link.");
+    }
+
+    private static bool TryParseVerificationToken(
+        string token,
+        out Guid registrationId,
+        out string verificationTokenHash)
+    {
+        registrationId = Guid.Empty;
+        verificationTokenHash = string.Empty;
+        if (string.IsNullOrWhiteSpace(token))
+            return false;
+
+        var separatorIndex = token.IndexOf('.');
+        if (separatorIndex <= 0 ||
+            !Guid.TryParseExact(token[..separatorIndex], "N", out registrationId))
+            return false;
+
+        try
+        {
+            var secret = WebEncoders.Base64UrlDecode(token[(separatorIndex + 1)..]);
+            if (secret.Length != 32)
+                return false;
+
+            verificationTokenHash = Convert.ToHexString(SHA256.HashData(secret)).ToLowerInvariant();
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private async Task CleanupPendingRegistrationAsync(
+        Guid registrationId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _registrationVerificationStore.DeleteAsync(registrationId, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Failed to clean up pending registration {RegistrationId}", registrationId);
         }
     }
 
     /// <summary>
-    /// REGISTRATION STEP 2:
+    /// REGISTRATION STEP 3:
     /// User provides 2FA code from authenticator
     /// - Verifies code against generated secret
     /// - If valid: CREATES USER in database
@@ -297,10 +593,19 @@ public sealed class UserAuthService : IUserAuthService
         string code,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.TryParse(sessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : Guid.NewGuid();
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, null, "SESSION_ID_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
         if (string.IsNullOrWhiteSpace(code))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed, null, "CODE_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
         try
         {
@@ -321,6 +626,7 @@ public sealed class UserAuthService : IUserAuthService
         }
         catch (Exception ex)
         {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, null, "REGISTER_COMPLETE_UNSUPPORTED", null, cancellationToken, processId);
             _logger.LogError(ex, "Registration STEP 2 error for session '{SessionId}'", sessionId);
             throw new InvalidOperationException("2FA verification failed 1", ex);
         }
@@ -353,17 +659,38 @@ public sealed class UserAuthService : IUserAuthService
         string sessionId,
         CancellationToken cancellationToken = default)
     {
+        Guid? processId = Guid.TryParse(sessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : null;
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "SESSION_ID_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
         if (string.IsNullOrWhiteSpace(code))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed, email, "CODE_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
+        var delegated = false;
         try
         {
             // Retrieve main session from Redis (contains registration data, password, backup codes)
             var mainSession = await _redisSessionService.GetSessionAsync(sessionId, cancellationToken);
             if (mainSession == null)
                 throw new UnauthorizedAccessException("2FA session expired or invalid");
+            using (var registrationDocument = JsonDocument.Parse(mainSession.TotpSecret))
+            {
+                var registrationData = registrationDocument.RootElement;
+                if (!registrationData.TryGetProperty("EmailConfirmed", out var emailConfirmed) ||
+                    !emailConfirmed.GetBoolean())
+                {
+                    throw new UnauthorizedAccessException("Email confirmation is required before 2FA registration.");
+                }
+
+                processId = registrationData.GetProperty("ProcessId").GetGuid();
+            }
 
             // Retrieve TOTP secret from separate 2FA session
             var totpSession = await _redisSessionService.GetSessionAsync($"2fa_session:{sessionId}", cancellationToken);
@@ -403,10 +730,11 @@ public sealed class UserAuthService : IUserAuthService
             }
 
             // Get password and backup codes from main session
-            var password = mainSession.Password ?? throw new InvalidOperationException("Password missing from session");
+            var passwordHash = mainSession.PasswordHash ?? throw new InvalidOperationException("Password hash missing from session");
             var backupCodes = mainSession.BackupCodes ?? throw new InvalidOperationException("Backup codes missing from session");
 
             // Delegate to the original overload with all parameters explicitly provided
+            delegated = true;
             return await RegisterCompleteInternalAsync(
                 userId,
                 username,
@@ -417,30 +745,41 @@ public sealed class UserAuthService : IUserAuthService
                 code,
                 sessionId,
                 backupCodes,
-                password,
-                cancellationToken);
+                passwordHash,
+                cancellationToken,
+                processId);
         }
         catch (UnauthorizedAccessException)
         {
+            if (!delegated)
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed, email, "TWO_FACTOR_REJECTED", null, cancellationToken, processId);
             throw;
         }
         catch (ArgumentException)
         {
+            if (!delegated)
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed, email, "TWO_FACTOR_REJECTED", null, cancellationToken, processId);
             throw;
         }
         catch (InvalidOperationException)
         {
+            await CleanupRegistrationSessionsAsync(sessionId, cancellationToken);
+            if (!delegated)
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "REGISTRATION_REJECTED", null, cancellationToken, processId);
             throw;
         }
         catch (Exception ex)
         {
+            await CleanupRegistrationSessionsAsync(sessionId, cancellationToken);
+            if (!delegated)
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "REGISTRATION_ERROR", null, cancellationToken, processId);
             _logger.LogError(ex, "Error in RegisterCompleteInternalAsync (sessionId variant)");
             throw;
         }
     }
 
     /// <summary>
-    /// Complete user registration Step 2 - original overload with all parameters
+    /// Complete user registration Step 3 - original overload with all parameters
     /// Used internally; public API should use sessionId-based overload above
     /// </summary>
     public async Task<UserRegistrationCompleteResponse> RegisterCompleteInternalAsync(
@@ -453,15 +792,28 @@ public sealed class UserAuthService : IUserAuthService
         string code,
         string sessionId,
         List<string> backupCodes,
-        string password,
-        CancellationToken cancellationToken = default)
+        string passwordHash,
+        CancellationToken cancellationToken = default,
+        Guid? processId = null)
     {
+        processId ??= Guid.TryParse(sessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : null;
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "SESSION_ID_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
         if (string.IsNullOrWhiteSpace(code))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed, email, "CODE_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Code is required", nameof(code));
-        if (string.IsNullOrWhiteSpace(password))
-            throw new ArgumentException("Password is required", nameof(password));
+        }
+        if (string.IsNullOrWhiteSpace(passwordHash))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "PASSWORD_HASH_REQUIRED", null, cancellationToken, processId);
+            throw new ArgumentException("Password hash is required", nameof(passwordHash));
+        }
 
         try
         {
@@ -559,7 +911,7 @@ public sealed class UserAuthService : IUserAuthService
                 FirstName: firstName.Trim(),
                 LastName: lastName.Trim(),
                 Role: UserRole.User,
-                EmailConfirmed: false,
+                EmailConfirmed: true,
                 TwoFactorEnabled: true, // 2FA is ENABLED after verification
                 TwoFactorSecret: encryptedSecret, // Encrypted secret in database
                 BackupCodes: hashedBackupCodesJson, // Hashed codes in database
@@ -572,9 +924,13 @@ public sealed class UserAuthService : IUserAuthService
                 DeletedAtUtc: null
             );
 
-            // Hash password securely
-            var passwordHash = _passwordHasher.HashPassword(user, password);
-            
+            if (await _userRepository.GetByUserNameAsync(user.UserName, cancellationToken) is not null ||
+                await _userRepository.GetByEmailAsync(user.Email, cancellationToken) is not null)
+            {
+                throw new InvalidOperationException(
+                    "This username or email address is no longer available. Please start registration again.");
+            }
+
             await _userRepository.AddAsync(user, passwordHash, cancellationToken);
             await _userRepository.SaveChangesAsync(cancellationToken);
 
@@ -589,7 +945,6 @@ public sealed class UserAuthService : IUserAuthService
                 baseCurrency.ToUpper(),
                 initialBalance: 10000,
                 cancellationToken);
-
             // 🔐 CLEANUP: Delete sessions from Redis (successful verification)
             await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
             await _redisSessionService.DeleteSessionAsync($"2fa_session:{sessionId}", cancellationToken);
@@ -600,6 +955,15 @@ public sealed class UserAuthService : IUserAuthService
             // Generate final JWT token (60 min)
             var finalToken = _jwtTokenGenerator.GenerateToken(user, isTempToken: false);
             var expiresAt = DateTimeOffset.UtcNow.AddMinutes(60).ToUnixTimeSeconds();
+            await LogRegistrationEventAsync(
+                user.Id,
+                RegistrationAuditAction.RegistrationCompleted,
+                AuditOutcome.Succeeded,
+                user.Email,
+                null,
+                new { user.UserName, user.Role },
+                cancellationToken,
+                processId);
 
             _logger.LogInformation("User '{UserId}' fully registered with 2FA enabled", user.Id);
 
@@ -614,22 +978,13 @@ public sealed class UserAuthService : IUserAuthService
         }
         catch (UnauthorizedAccessException)
         {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed, email, "TWO_FACTOR_REJECTED", null, cancellationToken, processId);
             throw;
         }
         catch (Exception ex)
         {
-            // 🔐 CLEANUP: Delete session from Redis on error
-            if (!string.IsNullOrWhiteSpace(sessionId))
-            {
-                try
-                {
-                    await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
-                }
-                catch (Exception cleanupEx)
-                {
-                    _logger.LogError(cleanupEx, "Error cleaning up Redis session {SessionId}", sessionId);
-                }
-            }
+            await CleanupRegistrationSessionsAsync(sessionId, cancellationToken);
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, email, "REGISTRATION_ERROR", null, cancellationToken, processId);
 
             _logger.LogError(ex, "Registration STEP 2 error for user '{Username}'", username);
             throw new InvalidOperationException("Registration failed", ex);
@@ -650,22 +1005,58 @@ public sealed class UserAuthService : IUserAuthService
         string password,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.NewGuid();
+        await LogRegistrationEventAsync(
+            null,
+            RegistrationAuditAction.LoginStarted,
+            AuditOutcome.Started,
+            userNameOrEmail,
+            null,
+            null,
+            cancellationToken,
+            processId);
+
         if (string.IsNullOrWhiteSpace(userNameOrEmail))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.LoginFailed, AuditOutcome.Failed, null, "IDENTIFIER_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Username or email is required", nameof(userNameOrEmail));
+        }
         if (string.IsNullOrWhiteSpace(password))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.LoginFailed, AuditOutcome.Failed, userNameOrEmail, "PASSWORD_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Password is required", nameof(password));
+        }
 
         try
         {
+            var normalizedIdentifier = userNameOrEmail.Trim().ToUpperInvariant();
+            var hashedIdentifier = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes(normalizedIdentifier))).ToLowerInvariant();
+            var hashedIpAddress = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes(GetRequestIpAddress()))).ToLowerInvariant();
+            var identityCounterKey = $"auth:user-login:identity:{hashedIdentifier}";
+            var ipCounterKey = $"auth:user-login:ip:{hashedIpAddress}";
+            var identityAttempts = await _redisSessionService.IncrementCounterAsync(
+                identityCounterKey, LoginAttemptWindowSeconds, cancellationToken);
+            var ipAttempts = await _redisSessionService.IncrementCounterAsync(
+                ipCounterKey, LoginAttemptWindowSeconds, cancellationToken);
+
+            if (identityAttempts > LoginIdentityAttemptLimit || ipAttempts > LoginIpAttemptLimit)
+            {
+                _logger.LogWarning("User login rate limit reached for an account or IP address.");
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.LoginFailed, AuditOutcome.Failed, userNameOrEmail, "RATE_LIMITED", null, cancellationToken, processId);
+                throw new UnauthorizedAccessException("Invalid credentials");
+            }
+
             // Get user with password hash
             var (user, hashedPassword) = await _userRepository.GetByUserNameOrEmailWithPasswordHashAsync(
                 userNameOrEmail, cancellationToken);
 
             if (user == null || string.IsNullOrWhiteSpace(hashedPassword))
             {
-                _logger.LogWarning("Login failed: invalid credentials for '{UserNameOrEmail}'", userNameOrEmail);
+                _logger.LogWarning("Login failed: invalid credentials.");
                 await LogAuditAsync(Guid.Empty, "USER_LOGIN_FAILED", "User", null,
-                    $"Invalid credentials for '{userNameOrEmail}'", cancellationToken);
+                    "Invalid credentials", cancellationToken, userNameOrEmail, processId);
                 throw new UnauthorizedAccessException("Invalid credentials");
             }
 
@@ -675,24 +1066,34 @@ public sealed class UserAuthService : IUserAuthService
             {
                 _logger.LogWarning("Login failed: invalid password for user '{UserId}'", user.Id);
                 await LogAuditAsync(user.Id, "USER_LOGIN_FAILED", "User", user.Id,
-                    "Invalid password", cancellationToken);
+                    "Invalid password", cancellationToken, processId: processId);
                 throw new UnauthorizedAccessException("Invalid credentials");
             }
 
-            // Check user is active
+            if (user.Status == UserStatus.Blocked)
+            {
+                await LogAuditAsync(user.Id, "USER_LOGIN_FAILED", "User", user.Id,
+                    "User account is blocked", cancellationToken, processId: processId);
+                throw new UserAccountBlockedException(user.BlockedUntilUtc);
+            }
+
+            // Do not disclose other inactive account states.
             if (user.Status != UserStatus.Active)
             {
                 _logger.LogWarning("Login failed: user '{UserId}' is not active", user.Id);
                 await LogAuditAsync(user.Id, "USER_LOGIN_FAILED", "User", user.Id,
-                    "User account is not active", cancellationToken);
-                throw new UnauthorizedAccessException("User account is not active");
+                    "User account is not active", cancellationToken, processId: processId);
+                throw new UnauthorizedAccessException("Invalid credentials");
             }
+
+            await _redisSessionService.ResetCounterAsync(identityCounterKey, cancellationToken);
+            await _redisSessionService.ResetCounterAsync(ipCounterKey, cancellationToken);
 
             // Check 2FA status
             if (user.TwoFactorEnabled && !string.IsNullOrWhiteSpace(user.TwoFactorSecret))
             {
                 // 2FA is enabled for this user - require verification
-                var sessionId = Guid.NewGuid().ToString();
+                var sessionId = processId.ToString();
 
                 _logger.LogInformation("Login STEP 1 - 2FA enabled for user '{UserId}'", user.Id);
 
@@ -725,7 +1126,7 @@ public sealed class UserAuthService : IUserAuthService
 
                 _logger.LogInformation("Login STEP 1 successful for user '{UserId}' - awaiting 2FA", user.Id);
                 await LogAuditAsync(user.Id, "USER_LOGIN_STEP1_SUCCESS", "User", user.Id,
-                    "User credentials verified and 2FA required", cancellationToken);
+                    "User credentials verified and 2FA required", cancellationToken, processId: processId);
 
                 return new UserLoginInitialResponse(
                     Token: tempToken,
@@ -740,7 +1141,7 @@ public sealed class UserAuthService : IUserAuthService
 
                 _logger.LogInformation("Login successful for user '{UserId}' without 2FA", user.Id);
                 await LogAuditAsync(user.Id, "USER_LOGIN_SUCCESS", "User", user.Id,
-                    "User logged in without 2FA", cancellationToken);
+                    "User logged in without 2FA", cancellationToken, processId: processId);
 
                 return new UserLoginInitialResponse(
                     Token: finalToken,
@@ -755,6 +1156,9 @@ public sealed class UserAuthService : IUserAuthService
         }
         catch (Exception ex)
         {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.LoginFailed,
+                AuditOutcome.Failed, userNameOrEmail, "LOGIN_ERROR", null,
+                cancellationToken, processId);
             _logger.LogError(ex, "Login error for user '{UserNameOrEmail}'", userNameOrEmail);
             throw new InvalidOperationException("Login failed", ex);
         }
@@ -772,11 +1176,23 @@ public sealed class UserAuthService : IUserAuthService
         string code,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.TryParse(sessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : Guid.NewGuid();
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, null, "SESSION_ID_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
         if (string.IsNullOrWhiteSpace(code))
+        {
+            await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, null, "CODE_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
+        var delegated = false;
         try
         {
             // 🔑 1. Pobierz HttpContext
@@ -788,9 +1204,15 @@ public sealed class UserAuthService : IUserAuthService
             var userIdClaim = httpContext.User.FindFirst("userId")?.Value;
 
             if (!Guid.TryParse(userIdClaim, out var userId))
+            {
+                delegated = true;
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed,
+                    AuditOutcome.Failed, null, "INVALID_USER_CLAIM", null, cancellationToken, processId);
                 throw new UnauthorizedAccessException("Invalid userId in token");
+            }
 
             // 🔑 3. Wywołaj właściwą logikę (Redis + weryfikacja)
+            delegated = true;
             return await VerifyUserTwoFactorInternalAsync(
                 userId,
                 code,
@@ -799,10 +1221,20 @@ public sealed class UserAuthService : IUserAuthService
         }
         catch (UnauthorizedAccessException)
         {
+            if (!delegated)
+            {
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed,
+                    AuditOutcome.Failed, null, "TWO_FACTOR_REJECTED", null, cancellationToken, processId);
+            }
             throw;
         }
         catch (Exception ex)
         {
+            if (!delegated)
+            {
+                await LogRegistrationEventAsync(null, RegistrationAuditAction.TwoFactorVerificationFailed,
+                    AuditOutcome.Failed, null, "TWO_FACTOR_ERROR", null, cancellationToken, processId);
+            }
             _logger.LogError(ex, "2FA verification error for session '{SessionId}'", sessionId);
             throw new InvalidOperationException("2FA verification failed 2", ex);
         }
@@ -825,10 +1257,27 @@ public sealed class UserAuthService : IUserAuthService
         string sessionId,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.TryParse(sessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : Guid.NewGuid();
+        var outcomeLogged = false;
+        await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationStarted,
+            AuditOutcome.Started, null, null, null, cancellationToken, processId);
+
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            outcomeLogged = true;
+            await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, null, "SESSION_ID_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
         if (string.IsNullOrWhiteSpace(code))
+        {
+            outcomeLogged = true;
+            await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, null, "CODE_REQUIRED", null, cancellationToken, processId);
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
         try
         {
@@ -844,9 +1293,14 @@ public sealed class UserAuthService : IUserAuthService
                     "Login STEP 2: Session {SessionId} not found or expired for user '{UserId}'",
                     sessionId, userId);
                 await LogAuditAsync(userId, "USER_2FA_VERIFY_FAILED", "User", userId,
-                    "Session expired or missing during 2FA verification", cancellationToken);
+                    "Session expired or missing during 2FA verification", cancellationToken,
+                    processId: processId);
+                outcomeLogged = true;
                 throw new UnauthorizedAccessException("Session expired. Please login again.");
             }
+
+            if (!Guid.TryParse(sessionData.UserId, out var sessionUserId) || sessionUserId != userId)
+                throw new UnauthorizedAccessException("2FA session does not match the authenticated user.");
 
             var totpSecret = sessionData.TotpSecret;
 
@@ -857,6 +1311,10 @@ public sealed class UserAuthService : IUserAuthService
                 _logger.LogWarning(
                     "Login STEP 2: Session {SessionId} is locked (too many failed attempts)",
                     sessionId);
+                await LogAuditAsync(userId, "USER_2FA_VERIFY_FAILED", "User", userId,
+                    "2FA session is locked", cancellationToken,
+                    processId: processId);
+                outcomeLogged = true;
                 throw new InvalidOperationException(
                     "Too many failed attempts. Please try again in 5 minutes or login again.");
             }
@@ -870,6 +1328,10 @@ public sealed class UserAuthService : IUserAuthService
                 _logger.LogWarning(
                     "Login STEP 2: Locked session {SessionId} after {Attempts} failed attempts",
                     sessionId, attemptCount);
+                await LogAuditAsync(userId, "USER_2FA_VERIFY_FAILED", "User", userId,
+                    "2FA attempt limit exceeded", cancellationToken,
+                    processId: processId);
+                outcomeLogged = true;
                 throw new InvalidOperationException("Too many failed attempts. Please try again in 5 minutes.");
             }
 
@@ -878,11 +1340,46 @@ public sealed class UserAuthService : IUserAuthService
             if (user == null)
             {
                 _logger.LogWarning("Login STEP 2: User '{UserId}' not found", userId);
+                await LogAuditAsync(userId, "USER_2FA_VERIFY_FAILED", "User", userId,
+                    "User not found during 2FA verification", cancellationToken,
+                    processId: processId);
+                outcomeLogged = true;
                 throw new UnauthorizedAccessException("User not found");
             }
 
-            // Verify 2FA code against secret from Redis
-            if (!_twoFactorService.VerifyCode(totpSecret, code))
+            if (user.Status != UserStatus.Active
+                || !user.TwoFactorEnabled
+                || string.IsNullOrWhiteSpace(user.TwoFactorSecret))
+                throw new UnauthorizedAccessException("Two-factor authentication is not enabled for this account.");
+
+            var isCodeValid = _twoFactorService.VerifyCode(totpSecret, code);
+            if (!isCodeValid && !string.IsNullOrWhiteSpace(user.BackupCodes))
+            {
+                var hashedCodes = string.IsNullOrWhiteSpace(user.BackupCodes)
+                    ? []
+                    : JsonSerializer.Deserialize<string[]>(user.BackupCodes) ?? [];
+                var (isBackupCodeValid, matchedIndex) = _twoFactorService.VerifyBackupCode(code, hashedCodes);
+                if (isBackupCodeValid && matchedIndex.HasValue)
+                {
+                    var remainingCodes = SerializeBackupCodes(
+                        hashedCodes.Where((_, index) => index != matchedIndex.Value));
+                    isCodeValid = await _userRepository.TryUpdateTwoFactorAsync(
+                        userId,
+                        user.TwoFactorSecret,
+                        user.BackupCodes,
+                        user.TwoFactorSecret,
+                        remainingCodes,
+                        cancellationToken);
+
+                    if (isCodeValid)
+                    {
+                        await LogRegistrationEventAsync(userId, RegistrationAuditAction.BackupCodeUsed,
+                            AuditOutcome.Succeeded, user.Email, null, null, cancellationToken, processId);
+                    }
+                }
+            }
+
+            if (!isCodeValid)
             {
                 // Increment attempt counter
                 var newAttemptCount = await _redisSessionService.IncrementFailedAttemptsAsync(sessionId, cancellationToken);
@@ -891,7 +1388,9 @@ public sealed class UserAuthService : IUserAuthService
                     "attempt {AttemptNumber} of {MaxAttempts}",
                     userId, sessionId, newAttemptCount, MaxFailedAttempts);
                 await LogAuditAsync(userId, "USER_2FA_VERIFY_FAILED", "User", userId,
-                    $"Invalid 2FA code attempt {newAttemptCount}/{MaxFailedAttempts}", cancellationToken);
+                    $"Invalid 2FA code attempt {newAttemptCount}/{MaxFailedAttempts}", cancellationToken,
+                    processId: processId);
+                outcomeLogged = true;
 
                 if (newAttemptCount >= MaxFailedAttempts)
                 {
@@ -923,7 +1422,9 @@ public sealed class UserAuthService : IUserAuthService
             var expiresAt = DateTimeOffset.UtcNow.AddMinutes(60).ToUnixTimeSeconds();
 
             await LogAuditAsync(userId, "USER_2FA_VERIFY_SUCCESS", "User", userId,
-                "User successfully verified 2FA and logged in", cancellationToken);
+                "User successfully verified 2FA and logged in", cancellationToken,
+                processId: processId);
+            outcomeLogged = true;
             _logger.LogInformation("User '{UserId}' authenticated with 2FA", userId);
 
             return new UserAuthCompleteResponse(
@@ -935,10 +1436,20 @@ public sealed class UserAuthService : IUserAuthService
         }
         catch (UnauthorizedAccessException)
         {
+            if (!outcomeLogged)
+            {
+                await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                    AuditOutcome.Failed, null, "TWO_FACTOR_REJECTED", null, cancellationToken, processId);
+            }
             throw;
         }
         catch (Exception ex)
         {
+            if (!outcomeLogged)
+            {
+                await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                    AuditOutcome.Failed, null, "TWO_FACTOR_ERROR", null, cancellationToken, processId);
+            }
             // 🔐 CLEANUP: Delete session from Redis on error
             if (!string.IsNullOrWhiteSpace(sessionId))
             {
@@ -962,39 +1473,115 @@ public sealed class UserAuthService : IUserAuthService
         CancellationToken cancellationToken = default)
     {
         await LogAuditAsync(userId, "USER_LOGOUT_SUCCESS", "User", userId,
-            "User logged out successfully", cancellationToken);
+            "User logged out successfully", cancellationToken,
+            processId: Guid.NewGuid());
 
         _logger.LogInformation("User {UserId} logged out", userId);
         return true;
     }
 
     /// <summary>
-    /// OPTIONAL: User wants to enable 2FA on their account (after login)
-    /// Generates QR code, manual key, and backup codes
-    /// Does NOT save to database yet - waiting for verification
+    /// Begin replacing the authenticator for an already protected account.
+    /// The current factor remains valid until the new authenticator is confirmed.
     /// </summary>
     public async Task<UserTwoFactorSetupResponse> Setup2FAGenerateAsync(
         Guid userId,
+        string currentCode,
         CancellationToken cancellationToken = default)
     {
-        try
+        if (string.IsNullOrWhiteSpace(currentCode))
+            throw new ArgumentException("Current 2FA code is required.", nameof(currentCode));
+
+        var user = await _userRepository.GetByIdAsync(userId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("User not found.");
+        if (user.Role != UserRole.User || user.Status != UserStatus.Active)
+            throw new UnauthorizedAccessException("An active user account is required.");
+        if (!user.TwoFactorEnabled || string.IsNullOrWhiteSpace(user.TwoFactorSecret))
+            throw new InvalidOperationException("Two-factor authentication is not enabled.");
+
+        var lockKey = $"user-2fa-manage:{userId:N}";
+        if (await _redisSessionService.IsSessionLockedAsync(lockKey, cancellationToken))
+            throw new UnauthorizedAccessException("Too many invalid 2FA attempts. Try again later.");
+
+        var hashedCodes = string.IsNullOrWhiteSpace(user.BackupCodes)
+            ? Array.Empty<string>()
+            : JsonSerializer.Deserialize<string[]>(user.BackupCodes) ?? [];
+        var decryptedSecret = _encryptionService.Decrypt(user.TwoFactorSecret);
+        var isTotpValid = _twoFactorService.VerifyCode(decryptedSecret, currentCode);
+        var matchedBackupIndex = (int?)null;
+
+        if (!isTotpValid)
         {
-            // TODO: Implement 2FA setup generation
-            throw new InvalidOperationException(
-                "Setup2FAGenerateAsync not yet implemented. " +
-                "Will be implemented in next iteration.");
+            var backupMatch = _twoFactorService.VerifyBackupCode(currentCode, hashedCodes);
+            if (backupMatch.IsValid)
+                matchedBackupIndex = backupMatch.MatchedIndex;
         }
-        catch (Exception ex)
+
+        if (!isTotpValid && !matchedBackupIndex.HasValue)
         {
-            _logger.LogError(ex, "2FA setup generation error for user '{UserId}'", userId);
-            throw new InvalidOperationException("2FA setup failed", ex);
+            var attempts = await _redisSessionService.IncrementFailedAttemptsAsync(lockKey, cancellationToken);
+            if (attempts >= MaxFailedAttempts)
+                await _redisSessionService.LockSessionAsync(lockKey, LockoutDurationSeconds, cancellationToken);
+            await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, user.Email, "AUTHENTICATOR_REPLACEMENT_REAUTH_FAILED", null,
+                cancellationToken);
+            throw new UnauthorizedAccessException("Invalid 2FA code.");
         }
+
+        var expectedBackupCodes = user.BackupCodes;
+        if (matchedBackupIndex.HasValue)
+        {
+            expectedBackupCodes = SerializeBackupCodes(
+                hashedCodes.Where((_, index) => index != matchedBackupIndex.Value));
+        }
+
+        var secret = _twoFactorService.GenerateSecret();
+        var sessionId = $"user-2fa-replace:{Guid.NewGuid():N}";
+        var pendingSession = new AuthenticatorReplacementSession(
+            secret.Secret,
+            user.TwoFactorSecret,
+            expectedBackupCodes);
+
+        if (!await _redisSessionService.CreateSessionAsync(
+                sessionId,
+                userId.ToString(),
+                JsonSerializer.Serialize(pendingSession),
+                SessionTimeoutSeconds,
+                ct: cancellationToken))
+            throw new InvalidOperationException("Could not start authenticator replacement.");
+
+        if (matchedBackupIndex.HasValue)
+        {
+            var consumed = await _userRepository.TryUpdateTwoFactorAsync(
+                userId,
+                user.TwoFactorSecret,
+                user.BackupCodes,
+                user.TwoFactorSecret,
+                expectedBackupCodes,
+                cancellationToken);
+            if (!consumed)
+            {
+                await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
+                throw new UnauthorizedAccessException("The recovery code has already been used.");
+            }
+
+            await LogRegistrationEventAsync(userId, RegistrationAuditAction.BackupCodeUsed,
+                AuditOutcome.Succeeded, user.Email, null, null, cancellationToken);
+        }
+
+        await _redisSessionService.DeleteSessionAsync(lockKey, cancellationToken);
+        await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorSetupStarted,
+            AuditOutcome.Started, user.Email, null, new { Operation = "AuthenticatorReplacement" },
+            cancellationToken);
+
+        return new UserTwoFactorSetupResponse(
+            QrCodeDataUrl: secret.QrCodeDataUrl,
+            ManualKey: secret.Secret,
+            SessionId: sessionId);
     }
 
     /// <summary>
-    /// OPTIONAL: User confirms 2FA setup with verification code
-    /// Encrypts and saves TOTP secret to database
-    /// 2FA is now enabled
+    /// Confirm the new authenticator and atomically replace its secret and recovery codes.
     /// </summary>
     public async Task<UserTwoFactorEnableResponse> Setup2FAEnableAsync(
         Guid userId,
@@ -1007,44 +1594,71 @@ public sealed class UserAuthService : IUserAuthService
         if (string.IsNullOrWhiteSpace(code))
             throw new ArgumentException("Code is required", nameof(code));
 
-        try
+        var pendingSession = await _redisSessionService.GetSessionAsync(sessionId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("Authenticator setup expired. Start again.");
+        if (!Guid.TryParse(pendingSession.UserId, out var sessionUserId) || sessionUserId != userId)
+            throw new UnauthorizedAccessException("Authenticator setup does not belong to this user.");
+
+        var pending = JsonSerializer.Deserialize<AuthenticatorReplacementSession>(pendingSession.TotpSecret)
+            ?? throw new InvalidOperationException("Authenticator setup data is invalid.");
+
+        if (await _redisSessionService.IsSessionLockedAsync(sessionId, cancellationToken))
+            throw new UnauthorizedAccessException("Too many invalid codes. Start the setup again later.");
+
+        if (!_twoFactorService.VerifyCode(pending.NewSecret, code))
         {
-            // TODO: Implement 2FA enable
-            throw new InvalidOperationException(
-                "Setup2FAEnableAsync not yet implemented. " +
-                "Will be implemented in next iteration.");
+            var attempts = await _redisSessionService.IncrementFailedAttemptsAsync(sessionId, cancellationToken);
+            if (attempts >= MaxFailedAttempts)
+                await _redisSessionService.LockSessionAsync(sessionId, LockoutDurationSeconds, cancellationToken);
+
+            await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, null, "NEW_AUTHENTICATOR_CODE_INVALID", null, cancellationToken);
+            throw new UnauthorizedAccessException("The code from the new authenticator is invalid.");
         }
-        catch (Exception ex)
+
+        var backupCodes = _twoFactorService.GenerateBackupCodes();
+        var backupCodesJson = SerializeBackupCodes(
+            backupCodes.Select(_twoFactorService.HashBackupCode));
+        var encryptedSecret = _encryptionService.Encrypt(pending.NewSecret);
+
+        var updated = await _userRepository.TryUpdateTwoFactorAsync(
+            userId,
+            pending.ExpectedEncryptedSecret,
+            pending.ExpectedBackupCodes,
+            encryptedSecret,
+            backupCodesJson,
+            cancellationToken);
+        if (!updated)
         {
-            _logger.LogError(ex, "2FA enable error for user '{UserId}'", userId);
-            throw new InvalidOperationException("2FA enable failed", ex);
+            await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
+            throw new InvalidOperationException("2FA settings changed during setup. Start again.");
         }
+
+        await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
+        await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorSetupCompleted,
+            AuditOutcome.Succeeded, null, null, new { Operation = "AuthenticatorReplaced" },
+            cancellationToken);
+
+        return new UserTwoFactorEnableResponse(
+            BackupCodes: backupCodes.ToList(),
+            Message: "Authenticator został wymieniony. Poprzednie kody zapasowe są nieważne; zapisz nowe kody.");
     }
 
     /// <summary>
     /// OPTIONAL: User disables 2FA on their account
     /// Requires current 2FA code as security verification
     /// </summary>
-    public async Task<UserTwoFactorDisableResponse> DisableTwoFactorAsync(
+    public Task<UserTwoFactorDisableResponse> DisableTwoFactorAsync(
         Guid userId,
         string code,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(code))
-            throw new ArgumentException("Code is required", nameof(code));
+            return Task.FromException<UserTwoFactorDisableResponse>(
+                new ArgumentException("Code is required", nameof(code)));
 
-        try
-        {
-            // TODO: Implement 2FA disable
-            throw new InvalidOperationException(
-                "DisableTwoFactorAsync not yet implemented. " +
-                "Will be implemented in next iteration.");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "2FA disable error for user '{UserId}'", userId);
-            throw new InvalidOperationException("2FA disable failed", ex);
-        }
+        return Task.FromException<UserTwoFactorDisableResponse>(
+            new NotSupportedException("Disabling user 2FA is not supported."));
     }
 
     /// <summary>
@@ -1081,6 +1695,73 @@ public sealed class UserAuthService : IUserAuthService
             throw new InvalidOperationException("Failed to get 2FA status", ex);
         }
     }
+
+    public async Task<List<string>> RegenerateBackupCodesAsync(
+        Guid userId,
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            throw new ArgumentException("Current 2FA code is required.", nameof(code));
+
+        var user = await _userRepository.GetByIdAsync(userId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("User not found.");
+        if (user.Role != UserRole.User || user.Status != UserStatus.Active
+            || !user.TwoFactorEnabled || string.IsNullOrWhiteSpace(user.TwoFactorSecret))
+            throw new InvalidOperationException("Two-factor authentication is not enabled.");
+
+        var lockKey = $"user-2fa-manage:{userId:N}";
+        if (await _redisSessionService.IsSessionLockedAsync(lockKey, cancellationToken))
+            throw new UnauthorizedAccessException("Too many invalid 2FA attempts. Try again later.");
+
+        var hashes = string.IsNullOrWhiteSpace(user.BackupCodes)
+            ? Array.Empty<string>()
+            : JsonSerializer.Deserialize<string[]>(user.BackupCodes) ?? [];
+        var decryptedSecret = _encryptionService.Decrypt(user.TwoFactorSecret);
+        var isValid = _twoFactorService.VerifyCode(decryptedSecret, code);
+        if (!isValid)
+        {
+            var backupMatch = _twoFactorService.VerifyBackupCode(code, hashes);
+            isValid = backupMatch.IsValid && backupMatch.MatchedIndex.HasValue;
+        }
+
+        if (!isValid)
+        {
+            var attempts = await _redisSessionService.IncrementFailedAttemptsAsync(lockKey, cancellationToken);
+            if (attempts >= MaxFailedAttempts)
+                await _redisSessionService.LockSessionAsync(lockKey, LockoutDurationSeconds, cancellationToken);
+            await LogRegistrationEventAsync(userId, RegistrationAuditAction.TwoFactorVerificationFailed,
+                AuditOutcome.Failed, user.Email, "BACKUP_CODE_ROTATION_REAUTH_FAILED", null,
+                cancellationToken);
+            throw new UnauthorizedAccessException("Invalid 2FA code.");
+        }
+
+        var backupCodes = _twoFactorService.GenerateBackupCodes();
+        var newBackupCodesJson = SerializeBackupCodes(
+            backupCodes.Select(_twoFactorService.HashBackupCode));
+        var updated = await _userRepository.TryUpdateTwoFactorAsync(
+            userId,
+            user.TwoFactorSecret,
+            user.BackupCodes,
+            user.TwoFactorSecret,
+            newBackupCodesJson,
+            cancellationToken);
+        if (!updated)
+            throw new InvalidOperationException("2FA settings changed. Please retry the operation.");
+
+        await _redisSessionService.DeleteSessionAsync(lockKey, cancellationToken);
+        await LogRegistrationEventAsync(userId, RegistrationAuditAction.BackupCodesRegenerated,
+            AuditOutcome.Succeeded, user.Email, null, null, cancellationToken);
+        return backupCodes.ToList();
+    }
+
+    private static string SerializeBackupCodes(IEnumerable<string> backupCodes)
+        => JsonSerializer.Serialize(backupCodes);
+
+    private sealed record AuthenticatorReplacementSession(
+        string NewSecret,
+        string ExpectedEncryptedSecret,
+        string ExpectedBackupCodes);
 
     /// <summary>
     /// Validate JWT token and extract all claims

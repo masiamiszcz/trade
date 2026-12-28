@@ -43,10 +43,10 @@ public interface IAdminService
     // AUDIT LOG OPERATIONS
 
     /// <summary>
-    /// Get audit logs for a specific admin
+    /// Get audit logs for a specific user
     /// </summary>
-    Task<IEnumerable<AuditLogDto>> GetAuditLogsByAdminAsync(
-        Guid adminId,
+    Task<IEnumerable<AuditLogDto>> GetAuditLogsByUserAsync(
+        Guid userId,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -82,11 +82,7 @@ public interface IAdminService
     /// </summary>
     Task<IEnumerable<AdminAuditLogDto>> GetRecentAdminAuditLogsAsync(int count = 50, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Get unified admin audit history, including admin actions and entity operation logs.
-    /// </summary>
-    Task<(IEnumerable<AdminAuditLogDto> Items, int TotalCount)> GetUnifiedAuditLogsPagedAsync(
-        int pageNumber,
-        int pageSize,
+    Task<UnifiedAuditLogsPageDto> GetUnifiedAuditLogsPagedAsync(
+        UnifiedAuditLogQuery query,
         CancellationToken cancellationToken = default);
 }

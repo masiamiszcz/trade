@@ -24,38 +24,37 @@ namespace TradingPlatform.Core.Services;
 public sealed class RedisSessionService : IRedisSessionService
 {
     private readonly IConnectionMultiplexer _redis;
+    private readonly IConnectionMultiplexer _tokenRevocationRedis;
     private readonly ILogger<RedisSessionService> _logger;
 
     private const string SessionPrefix = "2fa:session:";
     private const string AttemptsPrefix = "2fa:attempts:";
     private const string LockoutPrefix = "2fa:lockout:";
+    private const string RevokedTokenPrefix = "auth:revoked:";
 
     public RedisSessionService(
         IConnectionMultiplexer redis,
+        IConnectionMultiplexer tokenRevocationRedis,
         ILogger<RedisSessionService> logger)
     {
         _redis = redis ?? throw new ArgumentNullException(nameof(redis));
+        _tokenRevocationRedis = tokenRevocationRedis ?? throw new ArgumentNullException(nameof(tokenRevocationRedis));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <summary>
-    /// Create temporary 2FA session with TOTP secret, password, and backup codes
+    /// Create temporary 2FA session with TOTP secret, password hash, and backup codes
     /// All data is stored in Redis (memory) with auto-expiration (TTL)
     /// 
-    /// ⚠️ Security Note: Password is stored plaintext in Redis
-    /// This is acceptable because:
-    /// 1. Redis is in-memory (not disk)
-    /// 2. Redis connection is internal (not network-exposed)
-    /// 3. Data auto-expires after 10 minutes
-    /// 4. Password is hashed immediately upon account creation
-    /// 5. Data is never logged or persisted
+    /// Registration passwords must be hashed by the caller before this method is called.
+    /// Session data includes a TOTP secret and stays in the isolated, non-persistent session Redis.
     /// </summary>
     public async Task<bool> CreateSessionAsync(
         string sessionId,
         string userId,
         string totpSecret,
         int timeoutSeconds,
-        string? password = null,
+        string? passwordHash = null,
         List<string>? backupCodes = null,
         CancellationToken ct = default)
     {
@@ -89,7 +88,7 @@ public sealed class RedisSessionService : IRedisSessionService
                 TotpSecret: totpSecret,
                 CreatedAt: createdAt,
                 ExpiresAt: expiresAt,
-                Password: password,
+                PasswordHash: passwordHash,
                 BackupCodes: backupCodes);
 
             var json = JsonSerializer.Serialize(sessionData);
@@ -101,8 +100,8 @@ public sealed class RedisSessionService : IRedisSessionService
             if (success)
             {
                 _logger.LogInformation(
-                    "Redis: Created 2FA session {SessionId} for user {UserId}, TTL={Timeout}s, contains password={HasPassword}, backup_codes={HasBackupCodes}",
-                    sessionId, userId, timeoutSeconds, !string.IsNullOrWhiteSpace(password), backupCodes?.Count > 0);
+                    "Redis: Created 2FA session {SessionId} for user {UserId}, TTL={Timeout}s, contains password hash={HasPasswordHash}, backup_codes={HasBackupCodes}",
+                    sessionId, userId, timeoutSeconds, !string.IsNullOrWhiteSpace(passwordHash), backupCodes?.Count > 0);
             }
             else
             {
@@ -135,7 +134,7 @@ public sealed class RedisSessionService : IRedisSessionService
             userId,
             totpSecret,
             timeoutSeconds,
-            password: null,
+            passwordHash: null,
             backupCodes: null,
             ct: ct);
     }
@@ -469,5 +468,38 @@ public sealed class RedisSessionService : IRedisSessionService
             _logger.LogError(ex, "Redis: Error resetting counter {Key}", key);
             throw;
         }
+    }
+
+    public async Task<bool> RevokeTokenAsync(
+        string tokenId,
+        DateTimeOffset expiresAt,
+        CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(tokenId, out _))
+        {
+            throw new ArgumentException("Token ID must be a GUID.", nameof(tokenId));
+        }
+
+        var ttl = expiresAt - DateTimeOffset.UtcNow;
+        if (ttl <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        var db = _tokenRevocationRedis.GetDatabase();
+        return await db.StringSetAsync(RevokedTokenPrefix + tokenId, "1", ttl);
+    }
+
+    public async Task<bool> IsTokenRevokedAsync(
+        string tokenId,
+        CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(tokenId, out _))
+        {
+            throw new ArgumentException("Token ID must be a GUID.", nameof(tokenId));
+        }
+
+        var db = _tokenRevocationRedis.GetDatabase();
+        return await db.KeyExistsAsync(RevokedTokenPrefix + tokenId);
     }
 }

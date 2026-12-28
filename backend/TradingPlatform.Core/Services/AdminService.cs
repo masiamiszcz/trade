@@ -1,7 +1,6 @@
 
 using AutoMapper;
 using Microsoft.Extensions.Logging;
-using System.Text.Json;
 using TradingPlatform.Core.Dtos;
 using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Interfaces;
@@ -20,6 +19,7 @@ public sealed class AdminService : IAdminService
     private readonly IAdminAuditLogRepository _adminAuditLogRepository;
     private readonly IInstrumentRepository _instrumentRepository;
     private readonly IUserRepository _userRepository;
+    private readonly IAuditService _auditService;
     private readonly IMapper _mapper;
     private readonly ILogger<AdminService> _logger;
 
@@ -29,6 +29,7 @@ public sealed class AdminService : IAdminService
         IAdminAuditLogRepository adminAuditLogRepository,
         IInstrumentRepository instrumentRepository,
         IUserRepository userRepository,
+        IAuditService auditService,
         IMapper mapper,
         ILogger<AdminService> logger)
     {
@@ -37,6 +38,7 @@ public sealed class AdminService : IAdminService
         _adminAuditLogRepository = adminAuditLogRepository;
         _instrumentRepository = instrumentRepository;
         _userRepository = userRepository;
+        _auditService = auditService;
         _mapper = mapper;
         _logger = logger;
     }
@@ -116,13 +118,13 @@ public sealed class AdminService : IAdminService
 
     // ======== AUDIT LOG OPERATIONS ========
 
-    public async Task<IEnumerable<AuditLogDto>> GetAuditLogsByAdminAsync(
-        Guid adminId,
+    public async Task<IEnumerable<AuditLogDto>> GetAuditLogsByUserAsync(
+        Guid userId,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Retrieving audit logs for admin {AdminId}", adminId);
+        _logger.LogInformation("Retrieving audit logs for user {UserId}", userId);
 
-        var logs = await _auditLogRepository.GetByAdminIdAsync(adminId, cancellationToken);
+        var logs = await _auditLogRepository.GetByUserIdAsync(userId, cancellationToken);
         var dtos = logs.Select(_mapper.Map<AuditLogDto>);
 
         return dtos;
@@ -177,11 +179,16 @@ public sealed class AdminService : IAdminService
                 Id: log.Id,
                 AdminId: log.AdminId,
                 AdminUserName: adminUserName ?? "Unknown",
-                Action: log.Action.ToString(),
+                Action: log.Action,
                 IpAddress: log.IpAddress,
                 UserAgent: log.UserAgent,
-                CreatedAtUtc: log.CreatedAt,
-                Details: log.Details);
+                CreatedAtUtc: log.CreatedAtUtc,
+                Details: log.Details,
+                Outcome: log.Outcome,
+                TargetType: log.TargetType,
+                TargetId: log.TargetId,
+                RequestId: log.RequestId,
+                ErrorCode: log.ErrorCode);
         });
 
         return dtos;
@@ -201,11 +208,16 @@ public sealed class AdminService : IAdminService
             Id: log.Id,
             AdminId: log.AdminId,
             AdminUserName: adminUserName,
-            Action: log.Action.ToString(),
+            Action: log.Action,
             IpAddress: log.IpAddress,
             UserAgent: log.UserAgent,
-            CreatedAtUtc: log.CreatedAt,
-            Details: log.Details));
+            CreatedAtUtc: log.CreatedAtUtc,
+            Details: log.Details,
+            Outcome: log.Outcome,
+            TargetType: log.TargetType,
+            TargetId: log.TargetId,
+            RequestId: log.RequestId,
+            ErrorCode: log.ErrorCode));
 
         return dtos;
     }
@@ -227,93 +239,30 @@ public sealed class AdminService : IAdminService
                 Id: log.Id,
                 AdminId: log.AdminId,
                 AdminUserName: adminUserName ?? "Unknown",
-                Action: log.Action.ToString(),
+                Action: log.Action,
                 IpAddress: log.IpAddress,
                 UserAgent: log.UserAgent,
-                CreatedAtUtc: log.CreatedAt,
-                Details: log.Details);
+                CreatedAtUtc: log.CreatedAtUtc,
+                Details: log.Details,
+                Outcome: log.Outcome,
+                TargetType: log.TargetType,
+                TargetId: log.TargetId,
+                RequestId: log.RequestId,
+                ErrorCode: log.ErrorCode);
         });
 
         return dtos;
     }
 
-    public async Task<(IEnumerable<AdminAuditLogDto> Items, int TotalCount)> GetUnifiedAuditLogsPagedAsync(
-        int pageNumber = 1,
-        int pageSize = 10,
+    public async Task<UnifiedAuditLogsPageDto> GetUnifiedAuditLogsPagedAsync(
+        UnifiedAuditLogQuery query,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Retrieving unified audit logs (page {Page}, size {PageSize})", pageNumber, pageSize);
-
-        // Fetch recent admin logs and entity logs
-        var adminLogs = await _adminAuditLogRepository.GetRecentAsync(500, cancellationToken);
-        var (entityLogs, _) = await _auditLogRepository.GetPagedAsync(1, 500, cancellationToken);
-
-        // Map AdminAuditLog entries
-        var admins = await _userRepository.GetAllUsersAsync(cancellationToken);
-        var adminDict = admins.ToDictionary(a => a.Id, a => a.UserName);
-
-        var adminLogDtos = adminLogs.Select(log =>
-        {
-            Guid adminId = log.AdminId;
-            adminDict.TryGetValue(adminId, out string? adminUserName);
-            return new AdminAuditLogDto(
-                Id: log.Id,
-                AdminId: adminId,
-                AdminUserName: adminUserName ?? "Unknown",
-                Action: log.Action.ToString(),
-                IpAddress: log.IpAddress,
-                UserAgent: log.UserAgent,
-                CreatedAtUtc: log.CreatedAt,
-                Details: log.Details);
-        });
-
-        // Map AuditLog entries to AdminAuditLogDto format
-        var entityLogDtos = entityLogs.Select(log =>
-        {
-            adminDict.TryGetValue(log.AdminId, out string? adminUserName);
-            return new AdminAuditLogDto(
-                Id: log.Id,
-                AdminId: log.AdminId,
-                AdminUserName: adminUserName ?? "Unknown",
-                Action: $"{log.EntityType}_{log.Action}",
-                IpAddress: log.IpAddress,
-                UserAgent: string.Empty,
-                CreatedAtUtc: log.CreatedAtUtc,
-                Details: $"Entity: {log.EntityType} ({log.EntityId}) - {log.Details}");
-        });
-
-        var allLogs = adminLogDtos.Concat(entityLogDtos)
-            .OrderByDescending(l => l.CreatedAtUtc)
-            .ToList();
-
-        var totalCount = allLogs.Count;
-        var skip = (pageNumber - 1) * pageSize;
-        var pagedItems = allLogs.Skip(skip).Take(pageSize);
-
-        return (pagedItems, totalCount);
+        _logger.LogInformation(
+            "Retrieving unified audit logs (page {Page}, size {PageSize})",
+            query.Page,
+            query.PageSize);
+        return await _auditService.GetUnifiedAuditLogsPagedAsync(query, cancellationToken);
     }
 
-    // ======== HELPER METHODS ========
-
-    /// <summary>
-    /// Creates an audit log entry with standardized format
-    /// </summary>
-    private static AuditLog CreateAuditLogEntry(
-        Guid adminId,
-        string action,
-        string? entityType,
-        Guid? entityId,
-        object details,
-        string ipAddress)
-    {
-        return new AuditLog(
-            Id: Guid.NewGuid(),
-            AdminId: adminId,
-            Action: action,
-            EntityType: entityType,
-            EntityId: entityId,
-            Details: JsonSerializer.Serialize(details, new JsonSerializerOptions { WriteIndented = true }),
-            IpAddress: ipAddress,
-            CreatedAtUtc: DateTimeOffset.UtcNow);
-    }
 }

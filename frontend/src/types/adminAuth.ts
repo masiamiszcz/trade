@@ -43,12 +43,22 @@ export interface AdminRegenerateBackupCodesRequest {
   code: string;
 }
 
+export interface AdminReplaceAuthenticatorRequest {
+  code: string;
+}
+
+export interface AdminReplaceAuthenticatorConfirmRequest {
+  sessionId: string;
+  code: string;
+}
+
 // Invite Admin Request
 export interface AdminInviteRequest {
   email: string;
   firstName: string;
   lastName: string;
   permissions?: string[];
+  resendExisting?: boolean;
 }
 
 // Admin Registration Response
@@ -94,6 +104,11 @@ export interface AdminTwoFactorCompleteResponse {
   message: string;
 }
 
+export interface AdminTwoFactorStatusResponse {
+  twoFactorEnabled: boolean;
+  remainingBackupCodes: number;
+}
+
 // 2FA Disable Response
 export interface AdminTwoFactorDisableResponse {
   success: boolean;
@@ -102,10 +117,9 @@ export interface AdminTwoFactorDisableResponse {
 
 // Admin Invitation Response
 export interface AdminInvitationResponse {
-  token: string;
   email: string;
   expiresAt: string;
-  invitationUrl: string;
+  message: string;
 }
 
 // Admin Auth Error Response

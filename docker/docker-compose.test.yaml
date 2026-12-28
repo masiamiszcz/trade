@@ -1,0 +1,47 @@
+services:
+  sqlserver:
+    container_name: trading-smoke-sql
+
+  backend:
+    container_name: trading-smoke-backend
+    networks:
+      backend-nginx:
+        aliases:
+          - trading-backend
+
+  frontend:
+    container_name: trading-smoke-frontend
+    networks:
+      frontend-nginx:
+        aliases:
+          - trading-frontend
+
+  redis:
+    container_name: trading-smoke-redis
+
+  token-revocations:
+    container_name: trading-smoke-token-revocations
+
+  nginx:
+    container_name: trading-smoke-nginx
+
+networks:
+  frontend-nginx:
+    ipam:
+      config:
+        - subnet: 172.24.0.0/16
+
+  backend-nginx:
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
+
+  backend-sql:
+    ipam:
+      config:
+        - subnet: 172.26.0.0/16
+
+  backend-redis:
+    ipam:
+      config:
+        - subnet: 172.27.0.0/16

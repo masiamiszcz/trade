@@ -17,6 +17,7 @@ export const ApprovalsContent: React.FC = () => {
     fetchPendingRequests,
     fetchAllRequests,
     getRequestById,
+    getComments,
   } = useAdminRequests();
 
   const [viewMode, setViewMode] = useState<'pending' | 'all'>('pending');
@@ -69,9 +70,7 @@ export const ApprovalsContent: React.FC = () => {
   };
 
   const handleComment = async (id: string, text: string) => {
-    await addComment(id, text);
-    // Keep modal open so user can add more comments or take other actions
-    await smartRefetch();
+    return addComment(id, text);
   };
 
   const getStatusBadge = (status: string) => {
@@ -215,6 +214,7 @@ export const ApprovalsContent: React.FC = () => {
           onApprove={handleApprove}
           onReject={handleReject}
           onComment={handleComment}
+          onGetComments={getComments}
           onClose={() => setSelectedRequest(null)}
           readOnlyMode={viewMode === 'all'}
         />

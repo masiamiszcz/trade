@@ -1,4 +1,6 @@
 
+using TradingPlatform.Core.Enums;
+
 namespace TradingPlatform.Data.Entities;
 
 /// <summary>
@@ -13,14 +15,20 @@ public sealed class AuditLogEntity
     public Guid Id { get; set; }
 
     /// <summary>
-    /// The admin user who performed this action
+    /// The user who performed this action
     /// </summary>
-    public Guid AdminId { get; set; }
+    public Guid UserId { get; set; }
 
     /// <summary>
     /// Type of action performed: "CREATE_REQUEST", "APPROVE_REQUEST", "REJECT_REQUEST", "BLOCK_INSTRUMENT", etc.
     /// </summary>
     public string Action { get; set; } = string.Empty;
+
+    public AuditOutcome Outcome { get; set; }
+
+    public Guid ProcessId { get; set; }
+
+    public string? ErrorCode { get; set; }
 
     /// <summary>
     /// Type of entity affected: "Instrument", "AdminRequest", "User", etc.
@@ -42,7 +50,9 @@ public sealed class AuditLogEntity
     /// IP address from which this action was performed
     /// Used for security investigation and tracing
     /// </summary>
-    public string IpAddress { get; set; } = string.Empty;
+    public string? IpAddress { get; set; }
+
+    public string? UserAgent { get; set; }
 
     /// <summary>
     /// Timestamp when this action was performed
@@ -50,5 +60,5 @@ public sealed class AuditLogEntity
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     // Navigation property
-    public UserEntity? Admin { get; set; }
+    public UserEntity? User { get; set; }
 }

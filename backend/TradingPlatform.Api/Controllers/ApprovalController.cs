@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using TradingPlatform.Core.Dtos;
 using TradingPlatform.Core.Interfaces;
 
@@ -106,6 +107,29 @@ public sealed class ApprovalController : ControllerBase
         }
     }
 
+    [HttpGet("{id:guid}/comments")]
+    [ProducesResponseType(typeof(IReadOnlyList<AdminRequestCommentDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetComments(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            return Ok(await _approvalService.GetCommentsAsync(id, ct));
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error retrieving comments for request {RequestId}", id);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new { error = "Failed to retrieve request comments" });
+        }
+    }
+
     // ===== APPROVAL/REJECTION OPERATIONS =====
 
     /// <summary>
@@ -125,14 +149,22 @@ public sealed class ApprovalController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Approve(Guid id, CancellationToken ct)
+    public async Task<IActionResult> Approve(
+        Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ApprovalDecisionRequest? req,
+        CancellationToken ct)
     {
         try
         {
             var adminId = GetUserId();
             _logger.LogInformation("✅ [APPROVE] Request from admin {AdminId} to approve request {RequestId}", adminId, id);
 
-            var result = await _approvalService.ApproveAsync(id, adminId, _instrumentService, ct);
+            var result = await _approvalService.ApproveAsync(
+                id,
+                adminId,
+                _instrumentService,
+                ct,
+                req?.Comment);
             _logger.LogInformation("✅ [APPROVE] Request {RequestId} approved successfully. Status: {Status}", 
                 id, result.Status);
             
@@ -141,6 +173,10 @@ public sealed class ApprovalController : ControllerBase
         catch (InvalidOperationException ex)
         {
             _logger.LogWarning(ex, "❌ [APPROVE] Invalid approval operation for request {RequestId}. Details: {Message}", id, ex.Message);
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
             return BadRequest(new { error = ex.Message });
         }
         catch (Exception ex)
@@ -155,7 +191,7 @@ public sealed class ApprovalController : ControllerBase
     /// Does not execute the requested action
     /// </summary>
     /// <param name="id">ID of the admin request to reject</param>
-    /// <param name="req">Rejection details (optional reason)</param>
+    /// <param name="req">Rejection justification (at least 10 characters)</param>
     /// <response code="200">Request rejected</response>
     /// <response code="400">Invalid request (e.g., already approved/rejected)</response>
     /// <response code="401">User not authenticated</response>
@@ -167,15 +203,18 @@ public sealed class ApprovalController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Reject(Guid id, [FromBody] RejectRequest? req, CancellationToken ct)
+    public async Task<IActionResult> Reject(
+        Guid id,
+        [FromBody] RejectRequest req,
+        CancellationToken ct)
     {
         try
         {
             var adminId = GetUserId();
             _logger.LogInformation("🚫 [REJECT] Request from admin {AdminId} to reject request {RequestId}. Reason: {Reason}", 
-                adminId, id, req?.Reason ?? "Not provided");
+                adminId, id, req.Reason);
 
-            var result = await _approvalService.RejectAsync(id, adminId, req?.Reason, ct);
+            var result = await _approvalService.RejectAsync(id, adminId, req.Reason, ct);
             _logger.LogInformation("🚫 [REJECT] Request {RequestId} rejected successfully. Status: {Status}", 
                 id, result.Status);
             
@@ -184,6 +223,10 @@ public sealed class ApprovalController : ControllerBase
         catch (InvalidOperationException ex)
         {
             _logger.LogWarning(ex, "❌ [REJECT] Invalid rejection operation for request {RequestId}. Details: {Message}", id, ex.Message);
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
             return BadRequest(new { error = ex.Message });
         }
         catch (Exception ex)
@@ -205,7 +248,7 @@ public sealed class ApprovalController : ControllerBase
     /// <response code="403">User is not an admin</response>
     /// <response code="404">Request not found</response>
     [HttpPost("{id}/comment")]
-    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(AdminRequestCommentDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -217,13 +260,21 @@ public sealed class ApprovalController : ControllerBase
             var adminId = GetUserId();
             _logger.LogInformation("Admin {AdminId} adding comment to request {RequestId}", adminId, id);
 
-            await _approvalService.AddCommentAsync(id, adminId, req.Text, ct);
-            return Ok(new { message = "Comment added successfully" });
+            var comment = await _approvalService.AddCommentAsync(id, adminId, req.Text, ct);
+            return Ok(comment);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
         }
         catch (InvalidOperationException ex)
         {
-            _logger.LogWarning(ex, "Invalid comment operation for request {RequestId}", id);
-            return BadRequest(new { error = ex.Message });
+            _logger.LogWarning(ex, "Comment operation is not allowed for request {RequestId}", id);
+            return Conflict(new { error = ex.Message });
         }
         catch (Exception ex)
         {
@@ -243,3 +294,5 @@ public sealed class ApprovalController : ControllerBase
 public record RejectRequest(string Reason);
 
 public record CommentRequest(string Text);
+
+public record ApprovalDecisionRequest(string? Comment);

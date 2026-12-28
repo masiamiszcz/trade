@@ -19,7 +19,7 @@ public sealed class CfdTradingServiceTests
     [Fact]
     public async Task OpenPositionAsync_ReservesMarginAndWritesOpenTransaction()
     {
-        var (service, unitOfWork, accountRepository, cfdPositionRepository, cfdTransactionRepository) =
+        var (service, unitOfWork, accountRepository, cfdPositionRepository, cfdTransactionRepository, auditService) =
             CreateService();
         var account = CreateAccount(100m, 0m);
         var instrument = CreateInstrument();
@@ -56,13 +56,23 @@ public sealed class CfdTradingServiceTests
         Assert.Equal(10m, addedPosition!.NotionalValue);
         Assert.Equal(1m, addedPosition.InitialMargin);
         Assert.Equal(CfdTransactionType.Open, addedTransaction!.Type);
+        auditService.Verify(
+            x => x.LogUserActionAsync(
+                It.Is<UserAuditEvent>(audit =>
+                    audit.UserId == UserId
+                    && audit.Action == "CfdPositionOpened"
+                    && audit.Outcome == AuditOutcome.Succeeded
+                    && audit.EntityType == "CfdPosition"
+                    && audit.EntityId == addedPosition.Id),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         unitOfWork.Verify(x => x.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
     public async Task OpenPositionAsync_RejectsStalePriceBeforeStartingTransaction()
     {
-        var (service, unitOfWork, _, _, _) = CreateService(
+        var (service, unitOfWork, _, _, _, auditService) = CreateService(
             new MarketPriceSnapshot(100m, Now.AddSeconds(-11)));
 
         var result = await service.OpenPositionAsync(
@@ -70,13 +80,22 @@ public sealed class CfdTradingServiceTests
 
         Assert.False(result.IsSuccess);
         Assert.Equal("PriceStale", result.ErrorCode);
+        auditService.Verify(
+            x => x.LogUserActionAsync(
+                It.Is<UserAuditEvent>(audit =>
+                    audit.UserId == UserId
+                    && audit.Action == "CfdPositionOpenFailed"
+                    && audit.Outcome == AuditOutcome.Failed
+                    && audit.ErrorCode == "PRICESTALE"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         unitOfWork.Verify(x => x.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task ClosePositionAsync_ReleasesMarginAndAppliesShortProfit()
     {
-        var (service, unitOfWork, accountRepository, cfdPositionRepository, cfdTransactionRepository) =
+        var (service, unitOfWork, accountRepository, cfdPositionRepository, cfdTransactionRepository, auditService) =
             CreateService(new MarketPriceSnapshot(90m, Now));
         var position = new CfdPosition(
             Guid.NewGuid(),
@@ -129,13 +148,23 @@ public sealed class CfdTradingServiceTests
         Assert.Equal(0m, updatedAccount.ReservedBalance);
         Assert.Equal(CfdTransactionType.Close, closeTransaction!.Type);
         Assert.Equal(10m, closeTransaction.RealizedPnl);
+        auditService.Verify(
+            x => x.LogUserActionAsync(
+                It.Is<UserAuditEvent>(audit =>
+                    audit.UserId == UserId
+                    && audit.Action == "CfdPositionClosed"
+                    && audit.Outcome == AuditOutcome.Succeeded
+                    && audit.EntityType == "CfdPosition"
+                    && audit.EntityId == position.Id),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         unitOfWork.Verify(x => x.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
     public async Task GetTradingSpecificationAsync_ReturnsConfiguredLimitsAndAccountConversion()
     {
-        var (service, unitOfWork, _, _, _) = CreateService();
+        var (service, unitOfWork, _, _, _, _) = CreateService();
         unitOfWork.Setup(x => x.Accounts.GetByIdAsync(AccountId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(CreateAccount(100m, 0m));
         unitOfWork.Setup(x => x.Instruments.GetBySymbolAsync(
@@ -155,7 +184,7 @@ public sealed class CfdTradingServiceTests
     [Fact]
     public async Task GetTradingSpecificationAsync_RejectsDisabledTrading()
     {
-        var (service, unitOfWork, _, _, _) = CreateService();
+        var (service, unitOfWork, _, _, _, _) = CreateService();
         unitOfWork.Setup(x => x.Accounts.GetByIdAsync(AccountId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(CreateAccount(100m, 0m));
         unitOfWork.Setup(x => x.Instruments.GetBySymbolAsync(
@@ -174,7 +203,7 @@ public sealed class CfdTradingServiceTests
     [Fact]
     public async Task ClosePositionAsync_LimitsLossToReservedMargin()
     {
-        var (service, unitOfWork, accountRepository, cfdPositionRepository, _) =
+        var (service, unitOfWork, accountRepository, cfdPositionRepository, _, _) =
             CreateService(new MarketPriceSnapshot(80m, Now));
         var position = new CfdPosition(
             Guid.NewGuid(),
@@ -225,7 +254,8 @@ public sealed class CfdTradingServiceTests
         Mock<IUnitOfWork> UnitOfWork,
         Mock<IAccountRepository> AccountRepository,
         Mock<ICfdPositionRepository> CfdPositionRepository,
-        Mock<ICfdTransactionRepository> CfdTransactionRepository)
+        Mock<ICfdTransactionRepository> CfdTransactionRepository,
+        Mock<IAuditService> AuditService)
         CreateService(MarketPriceSnapshot? snapshot = null)
     {
         var unitOfWork = new Mock<IUnitOfWork>();
@@ -238,6 +268,7 @@ public sealed class CfdTradingServiceTests
         var marketData = new Mock<IBinanceWebSocketService>();
         var exchange = new Mock<IExchangeService>();
         var timeProvider = new FixedTimeProvider(Now);
+        var auditService = new Mock<IAuditService>();
 
         unitOfWork.SetupGet(x => x.Accounts).Returns(accounts.Object);
         unitOfWork.SetupGet(x => x.CfdPositions).Returns(positions.Object);
@@ -253,6 +284,8 @@ public sealed class CfdTradingServiceTests
             .Returns(Task.CompletedTask);
         unitOfWork.Setup(x => x.RollbackAsync(It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
+        auditService.Setup(x => x.LogUserActionAsync(It.IsAny<UserAuditEvent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
         marketData.Setup(x => x.GetLatestPriceSnapshotAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(snapshot ?? new MarketPriceSnapshot(100m, Now));
         exchange.Setup(x => x.ConvertCurrencyAsync("USDT", "USD", 1m))
@@ -263,12 +296,14 @@ public sealed class CfdTradingServiceTests
                 unitOfWork.Object,
                 marketData.Object,
                 exchange.Object,
+                auditService.Object,
                 timeProvider,
                 NullLogger<CfdTradingService>.Instance),
             unitOfWork,
             accounts,
             positions,
-            transactions);
+            transactions,
+            auditService);
     }
 
     private static Account CreateAccount(decimal available, decimal reserved) =>

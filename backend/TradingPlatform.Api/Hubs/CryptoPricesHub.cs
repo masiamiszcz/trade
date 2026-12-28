@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.SignalR;
-using TradingPlatform.Core.Dtos;
 using TradingPlatform.Core.Interfaces;
 
 namespace TradingPlatform.Api.Hubs;
@@ -102,11 +101,6 @@ public class CryptoPricesHub : Hub
     {
         await CleanupPreviousSubscriptionAsync();
         await base.OnDisconnectedAsync(exception);
-    }
-
-    public async Task BroadcastPriceUpdate(PriceUpdateDto update)
-    {
-        await Clients.Group(GetSymbolGroup(update.Symbol)).SendAsync("ReceiveMarketUpdate", new MarketStreamUpdateDto(update, null));
     }
 
     private async Task CleanupPreviousSubscriptionAsync(IReadOnlyCollection<string>? symbolsToRemove = null)

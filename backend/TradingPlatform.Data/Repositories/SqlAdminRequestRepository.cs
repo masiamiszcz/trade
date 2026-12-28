@@ -30,6 +30,38 @@ public sealed class SqlAdminRequestRepository : IAdminRequestRepository
         return entity is null ? null : MapToDomain(entity);
     }
 
+    public async Task<IReadOnlyList<AdminRequestComment>> GetCommentsAsync(
+        Guid requestId,
+        CancellationToken cancellationToken = default)
+    {
+        var entities = await _dbContext.AdminRequestComments
+            .AsNoTracking()
+            .Include(comment => comment.AuthorAdmin)
+            .Where(comment => comment.AdminRequestId == requestId)
+            .OrderBy(comment => comment.CreatedAtUtc)
+            .ThenBy(comment => comment.Id)
+            .ToListAsync(cancellationToken);
+
+        return entities.Select(MapToComment).ToArray();
+    }
+
+    public async Task AddCommentAsync(
+        AdminRequestComment comment,
+        CancellationToken cancellationToken = default)
+    {
+        var entity = new AdminRequestCommentEntity
+        {
+            Id = comment.Id,
+            AdminRequestId = comment.AdminRequestId,
+            AuthorAdminId = comment.AuthorAdminId,
+            Text = comment.Text,
+            Kind = comment.Kind,
+            CreatedAtUtc = comment.CreatedAtUtc
+        };
+
+        await _dbContext.AdminRequestComments.AddAsync(entity, cancellationToken);
+    }
+
     public async Task<IEnumerable<AdminRequest>> GetPendingAsync(CancellationToken cancellationToken = default)
     {
         var entities = await _dbContext.AdminRequests
@@ -137,4 +169,22 @@ public sealed class SqlAdminRequestRepository : IAdminRequestRepository
             entity.CreatedAtUtc,
             entity.ApprovedAtUtc,
             entity.PayloadJson);
+
+    private static AdminRequestComment MapToComment(AdminRequestCommentEntity entity)
+    {
+        var author = entity.AuthorAdmin
+            ?? throw new InvalidOperationException(
+                $"Admin user {entity.AuthorAdminId} was not found for request comment {entity.Id}.");
+        var displayName = $"{author.FirstName} {author.LastName}".Trim();
+
+        return new AdminRequestComment(
+            entity.Id,
+            entity.AdminRequestId,
+            entity.AuthorAdminId,
+            entity.Text,
+            entity.Kind,
+            entity.CreatedAtUtc,
+            author.UserName,
+            string.IsNullOrWhiteSpace(displayName) ? author.UserName : displayName);
+    }
 }

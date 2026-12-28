@@ -15,9 +15,9 @@ public interface IAuditLogRepository
     Task<AuditLog?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get all audit log entries for a specific admin
+    /// Get all audit log entries for a specific user
     /// </summary>
-    Task<IEnumerable<AuditLog>> GetByAdminIdAsync(Guid adminId, CancellationToken cancellationToken = default);
+    Task<IEnumerable<AuditLog>> GetByUserIdAsync(Guid userId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Get all audit log entries for a specific entity (instrument, request, etc.)

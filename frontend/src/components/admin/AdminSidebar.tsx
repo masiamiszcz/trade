@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import './AdminSidebar.css';
 
 interface AdminSidebarProps {
-  activeTab: 'dashboard' | 'approvals' | 'instruments' | 'audit-logs' | 'users';
-  onTabChange: (tab: 'dashboard' | 'approvals' | 'instruments' | 'audit-logs' | 'users') => void;
+  activeTab: 'dashboard' | 'approvals' | 'instruments' | 'audit-logs' | 'users' | 'security';
+  onTabChange: (tab: 'dashboard' | 'approvals' | 'instruments' | 'audit-logs' | 'users' | 'security') => void;
   onLogout: () => void;
 }
 
@@ -17,6 +17,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({ activeTab, onTabChan
     { id: 'instruments', label: '🛠️ Instrumenty', icon: '🛠️' },
     { id: 'audit-logs', label: '📋 Logi Obiektów', icon: '📋' },
     { id: 'users', label: '👥 Użytkownicy', icon: '👥' },
+    { id: 'security', label: '🔐 Bezpieczeństwo', icon: '🔐' },
   ] as const;
 
   return (

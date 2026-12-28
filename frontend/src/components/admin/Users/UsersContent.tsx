@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useGetUsers } from '../../../hooks/admin/useGetUsers';
 import { useAdminAuth } from '../../../hooks/admin/useAdminAuth';
 import { AdminInviteModal } from '../Modals/AdminInviteModal';
@@ -19,12 +19,14 @@ export const UsersContent = () => {
   const [blockModalOpen, setBlockModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<SelectedUser | null>(null);
-
-  useEffect(() => {
-    fetchUsers();
-  }, [fetchUsers]);
+  const [blockReason, setBlockReason] = useState('');
+  const [blockDuration, setBlockDuration] = useState(48);
+  const [blockIsPermanent, setBlockIsPermanent] = useState(false);
 
   const handleBlockClick = (user: any) => {
+    setBlockReason('');
+    setBlockDuration(48);
+    setBlockIsPermanent(false);
     setSelectedUser({
       id: user.id,
       userName: user.userName,
@@ -43,9 +45,17 @@ export const UsersContent = () => {
   };
 
   const handleBlockSuccess = () => {
+    setBlockReason('');
+    setBlockDuration(48);
+    setBlockIsPermanent(false);
     setBlockModalOpen(false);
     setSelectedUser(null);
     fetchUsers();
+  };
+
+  const closeBlockModal = () => {
+    setBlockModalOpen(false);
+    setSelectedUser(null);
   };
 
   const handleDeleteSuccess = () => {
@@ -53,15 +63,6 @@ export const UsersContent = () => {
     setSelectedUser(null);
     fetchUsers();
   };
-
-  if (loading) {
-    return (
-      <div className="users-content">
-        <h2>👥 Użytkownicy</h2>
-        <div className="loading">Ładowanie...</div>
-      </div>
-    );
-  }
 
   return (
     <div className="users-content">
@@ -82,8 +83,11 @@ export const UsersContent = () => {
 
       {error && <div className="error-banner">{error}</div>}
 
-      <div className="users-table-wrapper">
-        <table className="users-table">
+      {loading ? (
+        <div className="loading">Ładowanie...</div>
+      ) : (
+        <div className="users-table-wrapper">
+          <table className="users-table">
           <thead>
             <tr>
               <th>ID</th>
@@ -156,32 +160,33 @@ export const UsersContent = () => {
               ))
             )}
           </tbody>
-        </table>
-      </div>
+          </table>
+        </div>
+      )}
 
       {/* Role change modal */}
       {/* Admin invitation modal */}
       <AdminInviteModal
         isOpen={inviteModalOpen}
         onClose={() => setInviteModalOpen(false)}
-        onSuccess={(token) => {
-          console.log('Invitation token:', token);
-          setInviteModalOpen(false);
-        }}
       />
 
       {/* Block/Unblock User Modal */}
       {selectedUser && (
         <BlockUserModal
+          key={`block-${selectedUser.id}`}
           isOpen={blockModalOpen}
-          onClose={() => {
-            setBlockModalOpen(false);
-            setSelectedUser(null);
-          }}
+          onClose={closeBlockModal}
           userId={selectedUser.id}
           userName={selectedUser.userName}
           isCurrentlyBlocked={selectedUser.isBlocked}
           onSuccess={handleBlockSuccess}
+          reason={blockReason}
+          duration={blockDuration}
+          isPermanent={blockIsPermanent}
+          onReasonChange={setBlockReason}
+          onDurationChange={setBlockDuration}
+          onPermanentChange={setBlockIsPermanent}
         />
       )}
 

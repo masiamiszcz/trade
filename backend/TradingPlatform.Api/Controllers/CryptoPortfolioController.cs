@@ -99,6 +99,7 @@ namespace TradingPlatform.Api.Controllers
                 {
                     "InsufficientFunds" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
                     "PriceTolerance" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
+                    "PriceStale" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
                     "PriceUnavailable" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
                     "AccountNotFound" => NotFound(new ErrorResponse(errorCode, errorMessage)),
                     _ => StatusCode(500, new ErrorResponse(errorCode, errorMessage))
@@ -172,6 +173,7 @@ namespace TradingPlatform.Api.Controllers
                 {
                     "InsufficientPosition" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
                     "PriceTolerance" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
+                    "PriceStale" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
                     "PriceUnavailable" => BadRequest(new ErrorResponse(errorCode, errorMessage)),
                     "AccountNotFound" => NotFound(new ErrorResponse(errorCode, errorMessage)),
                     _ => StatusCode(500, new ErrorResponse(errorCode, errorMessage))

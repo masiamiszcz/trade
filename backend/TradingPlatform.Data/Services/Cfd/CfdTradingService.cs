@@ -18,6 +18,7 @@ public sealed class CfdTradingService : ICfdTradingService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IBinanceWebSocketService _marketData;
     private readonly IExchangeService _exchangeService;
+    private readonly IAuditService _auditService;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<CfdTradingService> _logger;
 
@@ -25,12 +26,14 @@ public sealed class CfdTradingService : ICfdTradingService
         IUnitOfWork unitOfWork,
         IBinanceWebSocketService marketData,
         IExchangeService exchangeService,
+        IAuditService auditService,
         TimeProvider timeProvider,
         ILogger<CfdTradingService> logger)
     {
         _unitOfWork = unitOfWork;
         _marketData = marketData;
         _exchangeService = exchangeService;
+        _auditService = auditService;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -146,67 +149,70 @@ public sealed class CfdTradingService : ICfdTradingService
         CancellationToken cancellationToken = default)
     {
         if (userId == Guid.Empty || accountId == Guid.Empty)
-            return Failure("InvalidIdentity", "A valid user and account are required.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "InvalidIdentity", "A valid user and account are required.", null, cancellationToken);
         if (string.IsNullOrWhiteSpace(symbol))
-            return Failure("InvalidSymbol", "Instrument symbol is required.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "InvalidSymbol", "Instrument symbol is required.", null, cancellationToken);
         if (!Enum.IsDefined(direction))
-            return Failure("InvalidDirection", "Position direction must be Long or Short.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "InvalidDirection", "Position direction must be Long or Short.", null, cancellationToken);
         if (quantity <= 0)
-            return Failure("InvalidQuantity", "Quantity must be greater than zero.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "InvalidQuantity", "Quantity must be greater than zero.", null, cancellationToken);
         if (leverage < 1)
-            return Failure("InvalidLeverage", "Leverage must be at least 1.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "InvalidLeverage", "Leverage must be at least 1.", null, cancellationToken);
         if (requestedPrice <= 0)
-            return Failure("InvalidPrice", "Requested price must be greater than zero.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "InvalidPrice", "Requested price must be greater than zero.", null, cancellationToken);
 
         if (!TryResolveMarketSymbol(symbol, out var marketSymbol))
-            return Failure("MarketDataUnavailable", "No market data feed is configured for this CFD instrument.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "MarketDataUnavailable", "No market data feed is configured for this CFD instrument.", null, cancellationToken);
 
         var priceResult = await GetExecutionPriceAsync(marketSymbol, requestedPrice, cancellationToken);
         if (!priceResult.IsSuccess)
-            return Result<CfdPositionDto>.Failure(priceResult.ErrorCode!, priceResult.ErrorMessage!);
+            return await FailAsync(userId, "CfdPositionOpenFailed", priceResult.ErrorCode!, priceResult.ErrorMessage!, null, cancellationToken);
 
         try
         {
             await _unitOfWork.BeginTransactionAsync(cancellationToken);
             var account = await _unitOfWork.Accounts.GetByIdAsync(accountId, cancellationToken);
             if (account is null || account.UserId != userId)
-                return await RollbackFailureAsync("AccountNotFound", "Account was not found for this user.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "AccountNotFound", "Account was not found for this user.", null, cancellationToken);
             if (account.Status != AccountStatus.Active)
-                return await RollbackFailureAsync("AccountInactive", "Account is not active.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "AccountInactive", "Account is not active.", null, cancellationToken);
 
             var instrument = await _unitOfWork.Instruments.GetBySymbolAsync(
                 symbol.Trim(),
                 InstrumentType.Cfd,
                 cancellationToken);
             if (instrument is null)
-                return await RollbackFailureAsync("InstrumentNotFound", "CFD instrument was not found.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "InstrumentNotFound", "CFD instrument was not found.", null, cancellationToken);
             if (instrument.Status != InstrumentStatus.Approved || instrument.IsBlocked)
-                return await RollbackFailureAsync("InstrumentUnavailable", "CFD instrument is not available for trading.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "InstrumentUnavailable", "CFD instrument is not available for trading.", null, cancellationToken);
 
             var specification = await _unitOfWork.CfdInstrumentSpecifications
                 .GetByInstrumentIdAsync(instrument.Id, cancellationToken);
             if (specification is null || !specification.IsTradingEnabled)
-                return await RollbackFailureAsync("TradingNotConfigured", "CFD trading is not configured for this instrument.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "TradingNotConfigured", "CFD trading is not configured for this instrument.", null, cancellationToken);
             if (specification.ContractSize <= 0 ||
                 specification.MinimumLeverage < 1 ||
                 specification.MaximumLeverage < specification.MinimumLeverage ||
                 leverage < specification.MinimumLeverage ||
                 leverage > specification.MaximumLeverage)
-                return await RollbackFailureAsync("InvalidLeverage", "Requested leverage is outside the configured instrument limits.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "InvalidLeverage", "Requested leverage is outside the configured instrument limits.", null, cancellationToken);
 
             var exchangeRate = await GetConversionRateAsync(instrument.QuoteCurrency, account.Currency, cancellationToken);
             if (!exchangeRate.IsSuccess)
-                return await RollbackFailureAsync(exchangeRate.ErrorCode!, exchangeRate.ErrorMessage!, cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", exchangeRate.ErrorCode!, exchangeRate.ErrorMessage!, null, cancellationToken);
 
             var executionPrice = priceResult.Data!.Price;
+            
             var quoteNotional = RoundFinancialValue(quantity * specification.ContractSize * executionPrice);
             var accountNotional = RoundFinancialValue(quoteNotional * exchangeRate.Data);
             var margin = decimal.Round(accountNotional / leverage, AccountCurrencyPrecision, MidpointRounding.AwayFromZero);
 
             if (margin <= 0)
-                return await RollbackFailureAsync("InvalidMargin", "Calculated margin must be greater than zero.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "InvalidMargin", 
+                "Calculated margin must be greater than zero.", null, cancellationToken);
             if (account.AvailableBalance < margin)
-                return await RollbackFailureAsync("InsufficientFunds", "Available balance is insufficient for the required margin.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionOpenFailed", "InsufficientFunds", 
+                "Available balance is insufficient for the required margin.", null, cancellationToken);
 
             var now = _timeProvider.GetUtcNow();
             var position = new CfdPosition(
@@ -269,6 +275,22 @@ public sealed class CfdTradingService : ICfdTradingService
                     transaction.Id,
                     now),
                 cancellationToken);
+            await _auditService.LogUserActionAsync(
+                new UserAuditEvent(
+                    userId,
+                    "CfdPositionOpened",
+                    AuditOutcome.Succeeded,
+                    "CfdPosition",
+                    position.Id,
+                    Details: new
+                    {
+                        transactionId = transaction.Id,
+                        instrument = instrument.Symbol,
+                        direction,
+                        quantity,
+                        leverage
+                    }),
+                cancellationToken);
             await _unitOfWork.CommitAsync(cancellationToken);
 
             return Result<CfdPositionDto>.Success(MapToDto(position));
@@ -277,18 +299,19 @@ public sealed class CfdTradingService : ICfdTradingService
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogWarning(ex, "Concurrent account update while opening CFD position for {AccountId}", accountId);
-            return Failure("ConcurrentUpdate", "Account changed during the operation. Please retry.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "ConcurrentUpdate", "Account changed during the operation. Please retry.", null, CancellationToken.None);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
+            await LogUserFailureAsync(userId, "CfdPositionOpenFailed", "OPERATION_CANCELLED", null, CancellationToken.None);
             throw;
         }
         catch (Exception ex)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogError(ex, "Failed to open CFD position for account {AccountId}", accountId);
-            return Failure("TransactionError", "The CFD position could not be opened.");
+            return await FailAsync(userId, "CfdPositionOpenFailed", "TransactionError", "The CFD position could not be opened.", null, CancellationToken.None);
         }
     }
 
@@ -300,33 +323,33 @@ public sealed class CfdTradingService : ICfdTradingService
         CancellationToken cancellationToken = default)
     {
         if (userId == Guid.Empty || accountId == Guid.Empty || positionId == Guid.Empty)
-            return Failure("InvalidIdentity", "A valid user, account, and position are required.");
+            return await FailAsync(userId, "CfdPositionCloseFailed", "InvalidIdentity", "A valid user, account, and position are required.", positionId, cancellationToken);
         if (requestedPrice <= 0)
-            return Failure("InvalidPrice", "Requested price must be greater than zero.");
+            return await FailAsync(userId, "CfdPositionCloseFailed", "InvalidPrice", "Requested price must be greater than zero.", positionId, cancellationToken);
 
         try
         {
             await _unitOfWork.BeginTransactionAsync(cancellationToken);
             var position = await _unitOfWork.CfdPositions.GetByIdAsync(positionId, cancellationToken);
             if (position is null || position.UserId != userId || position.AccountId != accountId)
-                return await RollbackFailureAsync("PositionNotFound", "Open position was not found for this account.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", "PositionNotFound", "Open position was not found for this account.", positionId, cancellationToken);
             if (position.Status != CfdPositionStatus.Open)
-                return await RollbackFailureAsync("PositionNotOpen", "Position is already closed.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", "PositionNotOpen", "Position is already closed.", positionId, cancellationToken);
 
             if (!TryResolveMarketSymbol(position.Symbol, out var marketSymbol))
-                return await RollbackFailureAsync("MarketDataUnavailable", "No market data feed is configured for this CFD instrument.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", "MarketDataUnavailable", "No market data feed is configured for this CFD instrument.", positionId, cancellationToken);
 
             var priceResult = await GetExecutionPriceAsync(marketSymbol, requestedPrice, cancellationToken);
             if (!priceResult.IsSuccess)
-                return await RollbackFailureAsync(priceResult.ErrorCode!, priceResult.ErrorMessage!, cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", priceResult.ErrorCode!, priceResult.ErrorMessage!, positionId, cancellationToken);
 
             var account = await _unitOfWork.Accounts.GetByIdAsync(accountId, cancellationToken);
             if (account is null || account.UserId != userId)
-                return await RollbackFailureAsync("AccountNotFound", "Account was not found for this user.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", "AccountNotFound", "Account was not found for this user.", positionId, cancellationToken);
 
             var exchangeRate = await GetConversionRateAsync(position.QuoteCurrency, account.Currency, cancellationToken);
             if (!exchangeRate.IsSuccess)
-                return await RollbackFailureAsync(exchangeRate.ErrorCode!, exchangeRate.ErrorMessage!, cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", exchangeRate.ErrorCode!, exchangeRate.ErrorMessage!, positionId, cancellationToken);
 
             var signedPriceChange = position.Direction == CfdPositionDirection.Long
                 ? priceResult.Data!.Price - position.EntryPrice
@@ -334,12 +357,12 @@ public sealed class CfdTradingService : ICfdTradingService
             var quotePnl = RoundFinancialValue(signedPriceChange * position.Quantity * position.ContractSize);
             var realizedPnl = decimal.Round(quotePnl * exchangeRate.Data, AccountCurrencyPrecision, MidpointRounding.AwayFromZero);
 
-            // Simulation safety: a position cannot create a negative account balance.
+            // Zabezpieczenie symulacji: pozycja nie może spowodować ujemnego salda konta.
             realizedPnl = Math.Max(realizedPnl, -position.ReservedMargin);
             var availableBalance = account.AvailableBalance + position.ReservedMargin + realizedPnl;
             var reservedBalance = account.ReservedBalance - position.ReservedMargin;
             if (reservedBalance < 0)
-                return await RollbackFailureAsync("MarginInvariantViolation", "Reserved account margin is inconsistent.", cancellationToken);
+                return await RollbackFailureAsync(userId, "CfdPositionCloseFailed", "MarginInvariantViolation", "Reserved account margin is inconsistent.", positionId, cancellationToken);
 
             var now = _timeProvider.GetUtcNow();
             var closedPosition = position with
@@ -388,6 +411,19 @@ public sealed class CfdTradingService : ICfdTradingService
                     transaction.Id,
                     now),
                 cancellationToken);
+            await _auditService.LogUserActionAsync(
+                new UserAuditEvent(
+                    userId,
+                    "CfdPositionClosed",
+                    AuditOutcome.Succeeded,
+                    "CfdPosition",
+                    position.Id,
+                    Details: new
+                    {
+                        transactionId = transaction.Id,
+                        realizedPnl
+                    }),
+                cancellationToken);
             await _unitOfWork.CommitAsync(cancellationToken);
 
             return Result<CfdPositionDto>.Success(MapToDto(closedPosition));
@@ -396,18 +432,19 @@ public sealed class CfdTradingService : ICfdTradingService
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogWarning(ex, "Concurrent account update while closing CFD position {PositionId}", positionId);
-            return Failure("ConcurrentUpdate", "Account or position changed during the operation. Please retry.");
+            return await FailAsync(userId, "CfdPositionCloseFailed", "ConcurrentUpdate", "Account or position changed during the operation. Please retry.", positionId, CancellationToken.None);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
+            await LogUserFailureAsync(userId, "CfdPositionCloseFailed", "OPERATION_CANCELLED", positionId, CancellationToken.None);
             throw;
         }
         catch (Exception ex)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogError(ex, "Failed to close CFD position {PositionId}", positionId);
-            return Failure("TransactionError", "The CFD position could not be closed.");
+            return await FailAsync(userId, "CfdPositionCloseFailed", "TransactionError", "The CFD position could not be closed.", positionId, CancellationToken.None);
         }
     }
 
@@ -466,12 +503,48 @@ public sealed class CfdTradingService : ICfdTradingService
     }
 
     private async Task<Result<CfdPositionDto>> RollbackFailureAsync(
+        Guid userId,
+        string action,
         string errorCode,
         string errorMessage,
+        Guid? positionId,
         CancellationToken cancellationToken)
     {
         await _unitOfWork.RollbackAsync(cancellationToken);
+        return await FailAsync(userId, action, errorCode, errorMessage, positionId, CancellationToken.None);
+    }
+
+    private async Task<Result<CfdPositionDto>> FailAsync(
+        Guid userId,
+        string action,
+        string errorCode,
+        string errorMessage,
+        Guid? positionId,
+        CancellationToken cancellationToken)
+    {
+        await LogUserFailureAsync(userId, action, errorCode.ToUpperInvariant(), positionId, cancellationToken);
         return Failure(errorCode, errorMessage);
+    }
+
+    private Task LogUserFailureAsync(
+        Guid userId,
+        string action,
+        string errorCode,
+        Guid? positionId,
+        CancellationToken cancellationToken)
+    {
+        if (userId == Guid.Empty)
+            return Task.CompletedTask;
+
+        return _auditService.LogUserActionAsync(
+            new UserAuditEvent(
+                userId,
+                action,
+                AuditOutcome.Failed,
+                "CfdPosition",
+                positionId,
+                ErrorCode: errorCode),
+            cancellationToken);
     }
 
     private async Task RollbackAfterExceptionAsync(CancellationToken cancellationToken)

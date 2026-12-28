@@ -46,7 +46,9 @@ public sealed class ExceptionHandlingMiddleware
         {
             title,
             status = (int)statusCode,
-            detail = exception.Message,
+            detail = statusCode == HttpStatusCode.InternalServerError
+                ? "An unexpected error occurred."
+                : exception.Message,
             traceId = Activity.Current?.Id ?? context.TraceIdentifier
         };
 

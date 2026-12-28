@@ -10,10 +10,11 @@ import { ApprovalsContent } from '../components/admin/Approvals/ApprovalsContent
 import { InstrumentsContent } from '../components/admin/Instruments/InstrumentsContent';
 import { AuditLogsContent } from '../components/admin/Auditlogs/AuditLogsContent';
 import { UsersContent } from '../components/admin/Users/UsersContent';
+import { AdminSecurityContent } from '../components/admin/Security/AdminSecurityContent';
 // import AdminAuditLogsContent from '../components/admin/Auditlogs/AdminAuditLogsContent';
 import './AdminDashboardPage.css';
 
-type TabType = 'dashboard' | 'approvals' | 'instruments' | 'audit-logs' | 'users';
+type TabType = 'dashboard' | 'approvals' | 'instruments' | 'audit-logs' | 'users' | 'security';
 
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -53,6 +54,8 @@ export const AdminDashboardPage: React.FC = () => {
         return <AuditLogsContent />;
       case 'users':
         return <UsersContent />;
+      case 'security':
+        return <AdminSecurityContent />;
       // case 'history':
       //   return <AdminAuditLogsContent />;
       default:

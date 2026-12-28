@@ -16,17 +16,20 @@ public sealed class AccountActivityService : IAccountActivityService
 
     private readonly IUnitOfWork _unitOfWork;
     private readonly IExchangeService _exchangeService;
+    private readonly IAuditService _auditService;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<AccountActivityService> _logger;
 
     public AccountActivityService(
         IUnitOfWork unitOfWork,
         IExchangeService exchangeService,
+        IAuditService auditService,
         TimeProvider timeProvider,
         ILogger<AccountActivityService> logger)
     {
         _unitOfWork = unitOfWork;
         _exchangeService = exchangeService;
+        _auditService = auditService;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -142,17 +145,17 @@ public sealed class AccountActivityService : IAccountActivityService
             return Result<AccountTransferResultDto>.Failure("InvalidUser", "A valid user is required.");
         var validation = ValidateAmount(request.Amount);
         if (validation is not null)
-            return Result<AccountTransferResultDto>.Failure("InvalidAmount", validation);
+            return await FailTransferAsync(userId, "InvalidAmount", validation, cancellationToken);
         if (request.FromAccountId == request.ToAccountId)
-            return Result<AccountTransferResultDto>.Failure(
-                "SameAccountTransfer", "Source and destination accounts must be different.");
+            return await FailTransferAsync(userId, "SameAccountTransfer",
+                "Source and destination accounts must be different.", cancellationToken);
         var nowUtc = _timeProvider.GetUtcNow();
         if (request.QuoteExpiresAtUtc <= nowUtc)
-            return Result<AccountTransferResultDto>.Failure(
-                "QuoteExpired", "The transfer quote expired. Request a new quote before confirming.");
+            return await FailTransferAsync(userId, "QuoteExpired",
+                "The transfer quote expired. Request a new quote before confirming.", cancellationToken);
         if (request.QuoteExpiresAtUtc > nowUtc.Add(QuoteLifetime))
-            return Result<AccountTransferResultDto>.Failure(
-                "InvalidQuote", "The transfer quote expiry is invalid. Request a new quote before confirming.");
+            return await FailTransferAsync(userId, "InvalidQuote",
+                "The transfer quote expiry is invalid. Request a new quote before confirming.", cancellationToken);
 
         try
         {
@@ -163,10 +166,12 @@ public sealed class AccountActivityService : IAccountActivityService
                 userId, request.ToAccountId, cancellationToken);
             if (fromAccount is null || toAccount is null)
                 return await RollbackFailureAsync(
+                    userId,
                     "AccountNotFound", "Both accounts must belong to the authenticated user and be active.",
                     cancellationToken);
             if (fromAccount.AvailableBalance < request.Amount)
                 return await RollbackFailureAsync(
+                    userId,
                     "InsufficientFunds", "The source account does not have enough available funds.",
                     cancellationToken);
 
@@ -177,6 +182,7 @@ public sealed class AccountActivityService : IAccountActivityService
                 destinationAmount != request.QuotedDestinationAmount)
             {
                 return await RollbackFailureAsync(
+                    userId,
                     "QuoteChanged", "The exchange rate changed. Review a new quote before confirming.",
                     cancellationToken);
             }
@@ -186,6 +192,7 @@ public sealed class AccountActivityService : IAccountActivityService
             var destinationBalance = RoundAmount(toAccount.AvailableBalance + destinationAmount);
             if (destinationBalance > MaximumAccountAmount)
                 return await RollbackFailureAsync(
+                    userId,
                     "BalanceLimitExceeded", "The destination account would exceed the supported balance limit.",
                     cancellationToken);
             var transferId = Guid.NewGuid();
@@ -230,6 +237,23 @@ public sealed class AccountActivityService : IAccountActivityService
                 transferId,
                 now,
                 cancellationToken);
+            await _auditService.LogUserActionAsync(
+                new UserAuditEvent(
+                    userId,
+                    "AccountTransferCompleted",
+                    AuditOutcome.Succeeded,
+                    "AccountTransfer",
+                    transferId,
+                    Details: new
+                    {
+                        sourceAccountId = fromAccount.Id,
+                        destinationAccountId = toAccount.Id,
+                        sourceAmount = request.Amount,
+                        destinationAmount,
+                        sourceCurrency = fromAccount.Currency,
+                        destinationCurrency = toAccount.Currency
+                    }),
+                cancellationToken);
             await _unitOfWork.CommitAsync(cancellationToken);
 
             return Result<AccountTransferResultDto>.Success(new AccountTransferResultDto(
@@ -247,18 +271,24 @@ public sealed class AccountActivityService : IAccountActivityService
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogWarning(ex, "Concurrent account update during transfer for user {UserId}", userId);
+            await LogUserFailureAsync(userId, "AccountTransferFailed", "CONCURRENT_UPDATE",
+                "AccountTransfer", null, CancellationToken.None);
             return Result<AccountTransferResultDto>.Failure(
                 "ConcurrentUpdate", "An account changed during the operation. Please request a new quote.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
+            await LogUserFailureAsync(userId, "AccountTransferFailed", "OPERATION_CANCELLED",
+                "AccountTransfer", null, CancellationToken.None);
             throw;
         }
         catch (InvalidOperationException ex)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogWarning(ex, "No conversion rate for account transfer for user {UserId}", userId);
+            await LogUserFailureAsync(userId, "AccountTransferFailed", "EXCHANGE_RATE_UNAVAILABLE",
+                "AccountTransfer", null, CancellationToken.None);
             return Result<AccountTransferResultDto>.Failure(
                 "ExchangeRateUnavailable", "The exchange rate is currently unavailable. Please try again.");
         }
@@ -266,6 +296,8 @@ public sealed class AccountActivityService : IAccountActivityService
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogError(ex, "Failed to transfer funds for user {UserId}", userId);
+            await LogUserFailureAsync(userId, "AccountTransferFailed", "TRANSFER_ERROR",
+                "AccountTransfer", null, CancellationToken.None);
             return Result<AccountTransferResultDto>.Failure(
                 "TransactionError", "The transfer could not be completed.");
         }
@@ -281,9 +313,14 @@ public sealed class AccountActivityService : IAccountActivityService
     {
         var validation = ValidateAmount(amount);
         if (validation is not null)
-            return Result<AccountActivityDto>.Failure("InvalidAmount", validation);
+            return userId == Guid.Empty
+                ? Result<AccountActivityDto>.Failure("InvalidAmount", validation)
+                : await FailCashOperationAsync(userId, transferType, "InvalidAmount", validation, cancellationToken);
         if (userId == Guid.Empty || accountId == Guid.Empty)
-            return Result<AccountActivityDto>.Failure("InvalidIdentity", "A valid user and account are required.");
+            return userId == Guid.Empty
+                ? Result<AccountActivityDto>.Failure("InvalidIdentity", "A valid user and account are required.")
+                : await FailCashOperationAsync(userId, transferType, "InvalidIdentity",
+                    "A valid user and account are required.", cancellationToken);
 
         try
         {
@@ -291,17 +328,23 @@ public sealed class AccountActivityService : IAccountActivityService
             var account = await GetOwnedActiveAccountAsync(userId, accountId, cancellationToken);
             if (account is null)
                 return await RollbackActivityFailureAsync(
+                    userId,
+                    transferType,
                     "AccountNotFound", "Account was not found for this user.", cancellationToken);
 
             var isDeposit = transferType == TransferType.Deposit;
             if (!isDeposit && account.AvailableBalance < amount)
                 return await RollbackActivityFailureAsync(
+                    userId,
+                    transferType,
                     "InsufficientFunds", "The account does not have enough available funds.", cancellationToken);
 
             var balanceAfter = RoundAmount(
                 isDeposit ? account.AvailableBalance + amount : account.AvailableBalance - amount);
             if (balanceAfter > MaximumAccountAmount)
                 return await RollbackActivityFailureAsync(
+                    userId,
+                    transferType,
                     "BalanceLimitExceeded", "The account would exceed the supported balance limit.",
                     cancellationToken);
             var now = _timeProvider.GetUtcNow();
@@ -337,6 +380,20 @@ public sealed class AccountActivityService : IAccountActivityService
                 transferId,
                 now,
                 cancellationToken);
+            await _auditService.LogUserActionAsync(
+                new UserAuditEvent(
+                    userId,
+                    isDeposit ? "AccountDepositCompleted" : "AccountWithdrawalCompleted",
+                    AuditOutcome.Succeeded,
+                    "AccountTransfer",
+                    transferId,
+                    Details: new
+                    {
+                        accountId = account.Id,
+                        amount,
+                        currency = account.Currency
+                    }),
+                cancellationToken);
             await _unitOfWork.CommitAsync(cancellationToken);
 
             return Result<AccountActivityDto>.Success(MapToDto(activity));
@@ -346,18 +403,24 @@ public sealed class AccountActivityService : IAccountActivityService
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogWarning(ex, "Concurrent account update during {TransferType} for {AccountId}",
                 transferType, accountId);
+            await LogUserFailureAsync(userId, GetCashAction(transferType), "CONCURRENT_UPDATE",
+                "AccountTransfer", null, CancellationToken.None);
             return Result<AccountActivityDto>.Failure(
                 "ConcurrentUpdate", "The account changed during the operation. Please retry.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
+            await LogUserFailureAsync(userId, GetCashAction(transferType), "OPERATION_CANCELLED",
+                "AccountTransfer", null, CancellationToken.None);
             throw;
         }
         catch (Exception ex)
         {
             await RollbackAfterExceptionAsync(CancellationToken.None);
             _logger.LogError(ex, "Failed to apply {TransferType} for account {AccountId}", transferType, accountId);
+            await LogUserFailureAsync(userId, GetCashAction(transferType), "CASH_OPERATION_ERROR",
+                "AccountTransfer", null, CancellationToken.None);
             return Result<AccountActivityDto>.Failure("TransactionError", "The operation could not be completed.");
         }
     }
@@ -404,22 +467,72 @@ public sealed class AccountActivityService : IAccountActivityService
     }
 
     private async Task<Result<AccountActivityDto>> RollbackActivityFailureAsync(
+        Guid userId,
+        TransferType transferType,
         string errorCode,
         string errorMessage,
         CancellationToken cancellationToken)
     {
         await _unitOfWork.RollbackAsync(cancellationToken);
+        await LogUserFailureAsync(userId, GetCashAction(transferType), errorCode.ToUpperInvariant(),
+            "AccountTransfer", null, CancellationToken.None);
         return Result<AccountActivityDto>.Failure(errorCode, errorMessage);
     }
 
     private async Task<Result<AccountTransferResultDto>> RollbackFailureAsync(
+        Guid userId,
         string errorCode,
         string errorMessage,
         CancellationToken cancellationToken)
     {
         await _unitOfWork.RollbackAsync(cancellationToken);
+        await LogUserFailureAsync(userId, "AccountTransferFailed", errorCode.ToUpperInvariant(),
+            "AccountTransfer", null, CancellationToken.None);
         return Result<AccountTransferResultDto>.Failure(errorCode, errorMessage);
     }
+
+    private async Task<Result<AccountTransferResultDto>> FailTransferAsync(
+        Guid userId,
+        string errorCode,
+        string errorMessage,
+        CancellationToken cancellationToken)
+    {
+        await LogUserFailureAsync(userId, "AccountTransferFailed", errorCode.ToUpperInvariant(),
+            "AccountTransfer", null, cancellationToken);
+        return Result<AccountTransferResultDto>.Failure(errorCode, errorMessage);
+    }
+
+    private async Task<Result<AccountActivityDto>> FailCashOperationAsync(
+        Guid userId,
+        TransferType transferType,
+        string errorCode,
+        string errorMessage,
+        CancellationToken cancellationToken)
+    {
+        await LogUserFailureAsync(userId, GetCashAction(transferType), errorCode.ToUpperInvariant(),
+            "AccountTransfer", null, cancellationToken);
+        return Result<AccountActivityDto>.Failure(errorCode, errorMessage);
+    }
+
+    private Task LogUserFailureAsync(
+        Guid userId,
+        string action,
+        string errorCode,
+        string entityType,
+        Guid? entityId,
+        CancellationToken cancellationToken)
+        => _auditService.LogUserActionAsync(
+            new UserAuditEvent(
+                userId,
+                action,
+                AuditOutcome.Failed,
+                entityType,
+                entityId,
+                ErrorCode: errorCode),
+            cancellationToken);
+
+    private static string GetCashAction(TransferType transferType)
+        => transferType == TransferType.Deposit ? "AccountDepositFailed" : "AccountWithdrawalFailed";
 
     private async Task RollbackAfterExceptionAsync(CancellationToken cancellationToken)
     {

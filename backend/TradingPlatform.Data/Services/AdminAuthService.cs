@@ -33,12 +33,12 @@ namespace TradingPlatform.Data.Services;
 public sealed class AdminAuthService : IAdminAuthService
 {
     private readonly IAdminInvitationService _invitationService;
+    private readonly IAdminInvitationEmailService _invitationEmailService;
     private readonly ITwoFactorService _twoFactorService;
     private readonly IEncryptionService _encryptionService;
     private readonly IJwtTokenGenerator _jwtTokenGenerator;
     private readonly IAdminAuthRepository _authRepository;
-    private readonly IAdminAuditLogRepository _auditLogRepository;
-    private readonly IAdminRegistrationLogRepository _registrationLogRepository;
+    private readonly IAuditService _auditService;
     private readonly IRedisSessionService _redisSessionService;
     private readonly PasswordHasher<User> _passwordHasher = new();
     private readonly ILogger<AdminAuthService> _logger;
@@ -48,22 +48,22 @@ public sealed class AdminAuthService : IAdminAuthService
 
     public AdminAuthService(
         IAdminInvitationService invitationService,
+        IAdminInvitationEmailService invitationEmailService,
         ITwoFactorService twoFactorService,
         IEncryptionService encryptionService,
         IJwtTokenGenerator jwtTokenGenerator,
         IAdminAuthRepository authRepository,
-        IAdminAuditLogRepository auditLogRepository,
-        IAdminRegistrationLogRepository registrationLogRepository,
+        IAuditService auditService,
         IRedisSessionService redisSessionService,
         ILogger<AdminAuthService> logger)
     {
         _invitationService = invitationService ?? throw new ArgumentNullException(nameof(invitationService));
+        _invitationEmailService = invitationEmailService ?? throw new ArgumentNullException(nameof(invitationEmailService));
         _twoFactorService = twoFactorService ?? throw new ArgumentNullException(nameof(twoFactorService));
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
         _jwtTokenGenerator = jwtTokenGenerator ?? throw new ArgumentNullException(nameof(jwtTokenGenerator));
         _authRepository = authRepository ?? throw new ArgumentNullException(nameof(authRepository));
-        _auditLogRepository = auditLogRepository ?? throw new ArgumentNullException(nameof(auditLogRepository));
-        _registrationLogRepository = registrationLogRepository ?? throw new ArgumentNullException(nameof(registrationLogRepository));
+        _auditService = auditService ?? throw new ArgumentNullException(nameof(auditService));
         _redisSessionService = redisSessionService ?? throw new ArgumentNullException(nameof(redisSessionService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -80,12 +80,27 @@ public sealed class AdminAuthService : IAdminAuthService
         string? userAgent = null,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.NewGuid();
+        string? registrationEmail = null;
+        await LogRegistrationAsync(processId, null, null,
+            RegistrationAuditAction.RegistrationStarted, AuditOutcome.Started,
+            null, ipAddress, userAgent, cancellationToken);
+
         if (string.IsNullOrWhiteSpace(token))
+        {
+            await LogRegistrationAsync(processId, null, null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, "TOKEN_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Token is required", nameof(token));
+        }
         if (string.IsNullOrWhiteSpace(username))
+        {
+            await LogRegistrationAsync(processId, null, null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, "USERNAME_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Username is required", nameof(username));
+        }
         if (string.IsNullOrWhiteSpace(password))
+        {
+            await LogRegistrationAsync(processId, null, null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, "PASSWORD_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Password is required", nameof(password));
+        }
 
         Guid? invitationId = null;
 
@@ -94,14 +109,12 @@ public sealed class AdminAuthService : IAdminAuthService
             // Validate invitation token
             var invitation = await _invitationService.ValidateInvitationAsync(token, cancellationToken);
             invitationId = invitation.Id;
+            registrationEmail = invitation.Email;
 
             // Check username uniqueness
             var existingUser = await _authRepository.GetAdminByUserNameAsync(username, cancellationToken);
             if (existingUser != null)
             {
-                await LogRegistrationAsync(invitationId, null, invitation.Email, 
-                    AdminRegistrationAction.RegistrationFailed, AdminRegistrationLogStatus.Failed,
-                    "Username already taken", ipAddress, userAgent, cancellationToken);
                 throw new InvalidOperationException("Username is already taken");
             }
 
@@ -132,17 +145,8 @@ public sealed class AdminAuthService : IAdminAuthService
                 password);
 
             // Create temporary registration data (stored in Redis, expires after 10 minutes)
-            var registrationSessionId = Guid.NewGuid().ToString();
+            var registrationSessionId = processId.ToString();
             
-            // Store all admin data in Redis with TTL of 10 minutes
-            // If 2FA is not completed within 10 minutes, this data is automatically deleted
-            await _redisSessionService.CreateSessionAsync(
-                registrationSessionId,
-                adminId.ToString(),
-                "", // TOTP secret will be stored later in Step 2
-                TwoFactorSetupSessionTimeoutSeconds, // 10 minutes
-                ct: cancellationToken);
-
             // Store additional registration metadata in Redis
             var registrationData = new
             {
@@ -152,6 +156,7 @@ public sealed class AdminAuthService : IAdminAuthService
                 FirstName = invitation.FirstName,
                 LastName = invitation.LastName,
                 PasswordHash = passwordHash,
+                ProcessId = processId,
                 Token = token,  // ✅ Store token so we can mark invitation as used later
                 InvitationId = invitationId.ToString(),
                 IsSuperAdmin = false,
@@ -167,11 +172,6 @@ public sealed class AdminAuthService : IAdminAuthService
                 registrationJson,
                 TwoFactorSetupSessionTimeoutSeconds,
                 ct: cancellationToken);
-
-            // Log registration step 1 completion (not yet account creation)
-            await LogRegistrationAsync(invitationId, null, invitation.Email,
-                AdminRegistrationAction.RegistrationStarted, AdminRegistrationLogStatus.Success,
-                "Admin registration started, awaiting 2FA setup", ipAddress, userAgent, cancellationToken);
 
             _logger.LogInformation(
                 "Admin registration STEP 1: Temporary data stored in Redis for adminId {AdminId}, sessionId {SessionId}, " +
@@ -214,17 +214,17 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (InvalidOperationException ex)
         {
-            await LogRegistrationAsync(invitationId, null, null,
-                AdminRegistrationAction.RegistrationFailed, AdminRegistrationLogStatus.Failed,
-                ex.Message, ipAddress, userAgent, cancellationToken);
+            await LogRegistrationAsync(processId, null, registrationEmail,
+                RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                "REGISTRATION_REJECTED", ipAddress, userAgent, cancellationToken);
             _logger.LogWarning(ex, "Admin registration STEP 1 failed");
             throw;
         }
         catch (Exception ex)
         {
-            await LogRegistrationAsync(invitationId, null, null,
-                AdminRegistrationAction.RegistrationFailed, AdminRegistrationLogStatus.Failed,
-                ex.Message, ipAddress, userAgent, cancellationToken);
+            await LogRegistrationAsync(processId, null, registrationEmail,
+                RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                "REGISTRATION_ERROR", ipAddress, userAgent, cancellationToken);
             _logger.LogError(ex, "Admin registration STEP 1 error");
             throw new InvalidOperationException("Registration failed", ex);
         }
@@ -240,8 +240,16 @@ public sealed class AdminAuthService : IAdminAuthService
         string registrationSessionId,
         CancellationToken cancellationToken = default)
     {
+        Guid? processId = Guid.TryParse(registrationSessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : Guid.NewGuid();
         if (string.IsNullOrWhiteSpace(registrationSessionId))
+        {
+            await LogRegistrationAsync(processId, null, null,
+                RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                "SESSION_ID_REQUIRED", null, null, cancellationToken);
             throw new ArgumentException("Registration session ID is required", nameof(registrationSessionId));
+        }
 
         try
         {
@@ -257,6 +265,14 @@ public sealed class AdminAuthService : IAdminAuthService
             {
                 _logger.LogWarning("2FA setup failed for admin {AdminId} - registration session expired", adminId);
                 throw new InvalidOperationException("Registration session expired. Please start registration again.");
+            }
+
+            processId = ExtractProcessId(regSession.TotpSecret) ?? processId;
+            if (processId.HasValue)
+            {
+                await LogRegistrationAsync(processId, null, null,
+                    RegistrationAuditAction.TwoFactorSetupStarted, AuditOutcome.Started,
+                    null, null, null, cancellationToken);
             }
 
             var secret = _twoFactorService.GenerateSecret();
@@ -283,6 +299,12 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (Exception ex)
         {
+            if (processId.HasValue)
+            {
+                await LogRegistrationAsync(processId, null, null,
+                    RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                    "TWO_FACTOR_SETUP_ERROR", null, null, cancellationToken);
+            }
             _logger.LogError(ex, "Failed to generate 2FA setup for admin {AdminId}", adminId);
             throw;
         }
@@ -304,10 +326,31 @@ public sealed class AdminAuthService : IAdminAuthService
         string? userAgent = null,
         CancellationToken cancellationToken = default)
     {
+        Guid? processId = Guid.TryParse(registrationSessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : null;
+        var isRegistrationProcess = processId.HasValue;
+        string? registrationEmail = null;
         if (string.IsNullOrWhiteSpace(code))
+        {
+            if (isRegistrationProcess)
+            {
+                await LogRegistrationAsync(processId, null, null,
+                    RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                    "CODE_REQUIRED", ipAddress, userAgent, cancellationToken);
+            }
             throw new ArgumentException("Code is required", nameof(code));
+        }
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            if (isRegistrationProcess)
+            {
+                await LogRegistrationAsync(processId, null, null,
+                    RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                    "SESSION_ID_REQUIRED", ipAddress, userAgent, cancellationToken);
+            }
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
 
         try
         {
@@ -336,7 +379,7 @@ public sealed class AdminAuthService : IAdminAuthService
             
             if (string.IsNullOrWhiteSpace(totpSecret))
             {
-                _logger.LogError("❌ [STEP 2.2 FAIL] TOTP secret is null/empty in session! Session.TotpSecret={TotpSecret}", totpSecret ?? "NULL");
+                _logger.LogError("❌ [STEP 2.2 FAIL] TOTP secret is null/empty in session");
                 throw new InvalidOperationException("TOTP secret not found in session");
             }
 
@@ -353,7 +396,7 @@ public sealed class AdminAuthService : IAdminAuthService
             }
 
             _logger.LogInformation("✅ [STEP 2.3 OK] 2FA code verified successfully!");
-            _logger.LogInformation("🔵 [STEP 2.4] Retrieving registration data from Redis", adminId);
+            _logger.LogInformation("🔵 [STEP 2.4] Retrieving registration data from Redis");
 
             // ✅ 2FA code is valid! Now retrieve temporary admin data from Redis
             // Check if this is registration (admin_reg_data or admin_bootstrap_data) or existing admin setup
@@ -372,6 +415,9 @@ public sealed class AdminAuthService : IAdminAuthService
             }
             else
             {
+                isRegistrationProcess = true;
+                processId = ExtractProcessId(registrationData.TotpSecret) ?? processId;
+                isRegistrationProcess = true;
                 _logger.LogInformation("✅ [STEP 2.4.1] Registration data found! UserId={UserId}", registrationData.UserId);
             }
 
@@ -409,7 +455,7 @@ public sealed class AdminAuthService : IAdminAuthService
                 await LogAuditAsync(adminId, AdminAuditAction.TwoFactorEnabled, ipAddress, userAgent,
                     "2FA setup completed", cancellationToken);
 
-                _logger.LogInformation("✅ [EXISTING ADMIN] 2FA enabled and Redis sessions cleaned up", adminId);
+                _logger.LogInformation("✅ [EXISTING ADMIN] 2FA enabled and Redis sessions cleaned up");
 
                 return new AdminTwoFactorCompleteResponse(
                     BackupCodes: backupCodes,
@@ -432,12 +478,11 @@ public sealed class AdminAuthService : IAdminAuthService
 
             // Registration data is stored in the TotpSecret field (as JSON string)
             var regDataJson = registrationData.TotpSecret;
-            _logger.LogInformation("🔵 [STEP 2.5.1] Parsing registration JSON - Length={Length}, StartsWith={{={{={StartsWith}", 
-                regDataJson?.Length ?? 0, regDataJson?.Substring(0, Math.Min(50, regDataJson?.Length ?? 0)) ?? "NULL");
+            _logger.LogInformation("🔵 [STEP 2.5.1] Parsing registration data");
             
             if (string.IsNullOrWhiteSpace(regDataJson))
             {
-                _logger.LogError("❌ [STEP 2.5.1 FAIL] Registration JSON is empty! TotpSecret field={Value}", regDataJson ?? "NULL");
+                _logger.LogError("❌ [STEP 2.5.1 FAIL] Registration data is empty");
                 throw new InvalidOperationException("Registration data is empty");
             }
 
@@ -449,11 +494,12 @@ public sealed class AdminAuthService : IAdminAuthService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "❌ [STEP 2.5.1 FAIL] Failed to parse registration JSON! Error={Error}, JSON={Json}", ex.Message, regDataJson);
+                _logger.LogError(ex, "❌ [STEP 2.5.1 FAIL] Failed to parse registration data");
                 throw;
             }
 
             var adminRegData = adminRegDataDoc.RootElement;
+            processId = ExtractProcessId(regDataJson);
 
             // Extract fields with logging
             string? username = null;
@@ -475,6 +521,7 @@ public sealed class AdminAuthService : IAdminAuthService
                 email = adminRegData.GetProperty("Email").GetString();
                 _logger.LogInformation("🔵 [STEP 2.5.2.2] Email={Email}", email);
                 if (string.IsNullOrWhiteSpace(email)) throw new InvalidOperationException("Email missing from registration data");
+                registrationEmail = email;
             }
             catch (Exception ex)
             {
@@ -568,6 +615,9 @@ public sealed class AdminAuthService : IAdminAuthService
                     adminRegData.GetProperty("Token").GetString() ?? "",
                     adminId,
                     cancellationToken);
+                await LogRegistrationAsync(processId, adminId, email,
+                    RegistrationAuditAction.InvitationUsed, AuditOutcome.Succeeded,
+                    null, ipAddress, userAgent, cancellationToken);
                 _logger.LogInformation("✅ [STEP 2.11] Invitation marked as used");
             }
             else
@@ -581,25 +631,31 @@ public sealed class AdminAuthService : IAdminAuthService
 
             // Log 2FA setup completion
             await LogRegistrationAsync(
-                invitationIdStr != null ? Guid.Parse(invitationIdStr) : null,
+                processId,
                 adminId, 
                 email,
-                AdminRegistrationAction.TwoFactorSetupCompleted, 
-                AdminRegistrationLogStatus.Success,
+                RegistrationAuditAction.TwoFactorSetupCompleted,
+                AuditOutcome.Succeeded,
                 "2FA enabled and admin account created", 
                 ipAddress, 
                 userAgent, 
                 cancellationToken);
-
-            await LogAuditAsync(adminId, AdminAuditAction.TwoFactorEnabled, ipAddress, userAgent,
-                "2FA setup completed during registration", cancellationToken);
-
             // 🔐 SECURITY: Delete ALL temporary sessions from Redis (cleanup)
             _logger.LogInformation("🔵 [STEP 2.13] Cleaning up Redis sessions");
             await _redisSessionService.DeleteSessionAsync(registrationSessionId, cancellationToken);
             await _redisSessionService.DeleteSessionAsync($"admin_reg_data:{registrationSessionId}", cancellationToken);
             await _redisSessionService.DeleteSessionAsync($"admin_bootstrap_data:{registrationSessionId}", cancellationToken);
             _logger.LogInformation("✅ [STEP 2.13] All Redis sessions cleaned up");
+            await LogRegistrationAsync(
+                processId,
+                adminId,
+                email,
+                RegistrationAuditAction.RegistrationCompleted,
+                AuditOutcome.Succeeded,
+                null,
+                ipAddress,
+                userAgent,
+                cancellationToken);
 
             _logger.LogInformation("🟢 [SUCCESS] Admin {AdminId} fully registered with 2FA enabled!", adminId);
 
@@ -611,11 +667,23 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (InvalidOperationException ex)
         {
+            if (isRegistrationProcess)
+            {
+                await LogRegistrationAsync(processId, null, registrationEmail,
+                    RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                    "REGISTRATION_REJECTED", ipAddress, userAgent, cancellationToken);
+            }
             _logger.LogError(ex, "❌ [VALIDATION ERROR] {Message}", ex.Message);
             throw;
         }
         catch (Exception ex)
         {
+            if (isRegistrationProcess)
+            {
+                await LogRegistrationAsync(processId, null, registrationEmail,
+                    RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                    "REGISTRATION_ERROR", ipAddress, userAgent, cancellationToken);
+            }
             _logger.LogError(ex, "❌ [UNEXPECTED ERROR] Failed to enable 2FA for admin {AdminId} - {ErrorType}: {Message}", 
                 adminId, ex.GetType().Name, ex.Message);
             throw new InvalidOperationException("Failed to enable 2FA", ex);
@@ -626,6 +694,178 @@ public sealed class AdminAuthService : IAdminAuthService
     /// Admin login (first step - password only)
     /// Returns temporary token if 2FA is enabled (MANDATORY for admins)
     /// </summary>
+    public async Task<AdminTwoFactorSetupResponse> BeginAuthenticatorReplacementAsync(
+        Guid adminId,
+        string currentCode,
+        string? ipAddress = null,
+        string? userAgent = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(currentCode))
+            throw new ArgumentException("Current 2FA code is required.", nameof(currentCode));
+
+        var admin = await _authRepository.GetAdminByIdAsync(adminId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("Admin not found.");
+        if (admin.Status != UserStatus.Active || !admin.TwoFactorEnabled
+            || string.IsNullOrWhiteSpace(admin.TwoFactorSecret))
+            throw new InvalidOperationException("Two-factor authentication is not enabled.");
+
+        var lockKey = $"admin-2fa-manage:{adminId:N}";
+        if (await _redisSessionService.IsSessionLockedAsync(lockKey, cancellationToken))
+            throw new UnauthorizedAccessException("Too many invalid 2FA attempts. Try again later.");
+
+        var hashes = string.IsNullOrWhiteSpace(admin.BackupCodes)
+            ? Array.Empty<string>()
+            : System.Text.Json.JsonSerializer.Deserialize<string[]>(admin.BackupCodes) ?? [];
+        var decryptedSecret = _encryptionService.Decrypt(admin.TwoFactorSecret);
+        var isTotpValid = _twoFactorService.VerifyCode(decryptedSecret, currentCode);
+        var matchedBackupIndex = (int?)null;
+
+        if (!isTotpValid)
+        {
+            var backupMatch = _twoFactorService.VerifyBackupCode(currentCode, hashes);
+            if (backupMatch.IsValid)
+                matchedBackupIndex = backupMatch.MatchedIndex;
+        }
+
+        if (!isTotpValid && !matchedBackupIndex.HasValue)
+        {
+            var attempts = await _redisSessionService.IncrementFailedAttemptsAsync(lockKey, cancellationToken);
+            if (attempts >= 5)
+                await _redisSessionService.LockSessionAsync(lockKey, 600, cancellationToken);
+            await LogAuditAsync(adminId, AdminAuditAction.TwoFactorVerifyFailed, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "AUTHENTICATOR_REPLACEMENT_REAUTH_FAILED");
+            throw new UnauthorizedAccessException("Invalid 2FA code.");
+        }
+
+        var expectedBackupCodes = admin.BackupCodes;
+        if (matchedBackupIndex.HasValue)
+        {
+            expectedBackupCodes = SerializeBackupCodes(
+                hashes.Where((_, index) => index != matchedBackupIndex.Value));
+        }
+
+        var secret = _twoFactorService.GenerateSecret();
+        var sessionId = $"admin-2fa-replace:{Guid.NewGuid():N}";
+        var pendingSession = new AuthenticatorReplacementSession(
+            secret.Secret,
+            admin.TwoFactorSecret,
+            expectedBackupCodes);
+
+        if (!await _redisSessionService.CreateSessionAsync(
+                sessionId,
+                adminId.ToString(),
+                System.Text.Json.JsonSerializer.Serialize(pendingSession),
+                TwoFactorSetupSessionTimeoutSeconds,
+                ct: cancellationToken))
+            throw new InvalidOperationException("Could not start authenticator replacement.");
+
+        if (matchedBackupIndex.HasValue)
+        {
+            var consumed = await _authRepository.TryUpdateAdminTwoFactorAsync(
+                adminId,
+                admin.TwoFactorSecret,
+                admin.BackupCodes,
+                admin.TwoFactorSecret,
+                expectedBackupCodes,
+                cancellationToken);
+            if (!consumed)
+            {
+                await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
+                throw new UnauthorizedAccessException("The recovery code has already been used.");
+            }
+
+            await LogRegistrationAsync(Guid.NewGuid(), adminId, admin.Email,
+                RegistrationAuditAction.BackupCodeUsed, AuditOutcome.Succeeded,
+                null, ipAddress, userAgent, cancellationToken);
+        }
+
+        await _redisSessionService.DeleteSessionAsync(lockKey, cancellationToken);
+        await LogAuditAsync(adminId, AdminAuditAction.SensitiveOperationPerformed, ipAddress, userAgent,
+            "Authenticator replacement started", cancellationToken);
+
+        return new AdminTwoFactorSetupResponse(
+            secret.QrCodeDataUrl,
+            secret.Secret,
+            sessionId,
+            "Zeskanuj kod nowym Authenticator'em i potwierdź konfigurację.");
+    }
+
+    public async Task<AdminTwoFactorCompleteResponse> ConfirmAuthenticatorReplacementAsync(
+        Guid adminId,
+        string sessionId,
+        string code,
+        string? ipAddress = null,
+        string? userAgent = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(code))
+            throw new ArgumentException("Session ID and authenticator code are required.");
+
+        var session = await _redisSessionService.GetSessionAsync(sessionId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("Authenticator setup expired. Start again.");
+        if (!Guid.TryParse(session.UserId, out var sessionAdminId) || sessionAdminId != adminId)
+            throw new UnauthorizedAccessException("Authenticator setup does not belong to this admin.");
+
+        var pending = System.Text.Json.JsonSerializer.Deserialize<AuthenticatorReplacementSession>(session.TotpSecret)
+            ?? throw new InvalidOperationException("Authenticator setup data is invalid.");
+
+        if (await _redisSessionService.IsSessionLockedAsync(sessionId, cancellationToken))
+            throw new UnauthorizedAccessException("Too many invalid codes. Start the setup again later.");
+
+        if (!_twoFactorService.VerifyCode(pending.NewSecret, code))
+        {
+            var attempts = await _redisSessionService.IncrementFailedAttemptsAsync(sessionId, cancellationToken);
+            if (attempts >= 5)
+                await _redisSessionService.LockSessionAsync(sessionId, 600, cancellationToken);
+            await LogAuditAsync(adminId, AdminAuditAction.TwoFactorVerifyFailed, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "NEW_AUTHENTICATOR_CODE_INVALID");
+            throw new UnauthorizedAccessException("The code from the new authenticator is invalid.");
+        }
+
+        var admin = await _authRepository.GetAdminByIdAsync(adminId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("Admin not found.");
+        var backupCodes = _twoFactorService.GenerateBackupCodes();
+        var backupCodesJson = SerializeBackupCodes(
+            backupCodes.Select(_twoFactorService.HashBackupCode));
+        var encryptedSecret = _encryptionService.Encrypt(pending.NewSecret);
+
+        var updated = await _authRepository.TryUpdateAdminTwoFactorAsync(
+            adminId,
+            pending.ExpectedEncryptedSecret,
+            pending.ExpectedBackupCodes,
+            encryptedSecret,
+            backupCodesJson,
+            cancellationToken);
+        if (!updated)
+        {
+            await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
+            throw new InvalidOperationException("2FA settings changed during setup. Start again.");
+        }
+
+        await _redisSessionService.DeleteSessionAsync(sessionId, cancellationToken);
+        await LogAuditAsync(adminId, AdminAuditAction.SensitiveOperationPerformed, ipAddress, userAgent,
+            "Authenticator replaced and recovery codes rotated", cancellationToken);
+
+        return new AdminTwoFactorCompleteResponse(
+            backupCodes,
+            true,
+            "Authenticator został wymieniony. Poprzednie kody są nieważne; zapisz nowe.");
+    }
+
+    public async Task<AdminTwoFactorStatusResponse> GetTwoFactorStatusAsync(
+        Guid adminId,
+        CancellationToken cancellationToken = default)
+    {
+        var admin = await _authRepository.GetAdminByIdAsync(adminId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("Admin not found.");
+        var codeCount = string.IsNullOrWhiteSpace(admin.BackupCodes)
+            ? 0
+            : (System.Text.Json.JsonSerializer.Deserialize<string[]>(admin.BackupCodes)?.Length ?? 0);
+
+        return new AdminTwoFactorStatusResponse(admin.TwoFactorEnabled, codeCount);
+    }
+
     public async Task<AdminLoginResponse> AdminLoginAsync(
         string usernameOrEmail,
         string password,
@@ -633,10 +873,28 @@ public sealed class AdminAuthService : IAdminAuthService
         string? userAgent = null,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.NewGuid();
+        var failureLogged = false;
+        await LogRegistrationAsync(processId, null, usernameOrEmail,
+            RegistrationAuditAction.LoginStarted, AuditOutcome.Started,
+            null, ipAddress, userAgent, cancellationToken);
+
         if (string.IsNullOrWhiteSpace(usernameOrEmail))
+        {
+            failureLogged = true;
+            await LogRegistrationAsync(processId, null, null,
+                RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                "IDENTIFIER_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Username or email is required", nameof(usernameOrEmail));
+        }
         if (string.IsNullOrWhiteSpace(password))
+        {
+            failureLogged = true;
+            await LogRegistrationAsync(processId, null, usernameOrEmail,
+                RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                "PASSWORD_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Password is required", nameof(password));
+        }
 
         try
         {
@@ -675,6 +933,10 @@ public sealed class AdminAuthService : IAdminAuthService
             {
                 _logger.LogWarning("Admin login rate limit exceeded from IP: {IpAddress} ({Attempts} attempts)", 
                     ipAddress, ipAttempts);
+                failureLogged = true;
+                await LogRegistrationAsync(processId, null, usernameOrEmail,
+                    RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                    "RATE_LIMITED", ipAddress, userAgent, cancellationToken);
                 throw new UnauthorizedAccessException(
                     "Too many login attempts. Please try again in 5 minutes.");
             }
@@ -694,8 +956,10 @@ public sealed class AdminAuthService : IAdminAuthService
                 {
                     await _redisSessionService.IncrementCounterAsync($"auth:login:attempts:user:{usernameOrEmail}", 300, cancellationToken);
                 }
-                await LogAuditAsync(null, AdminAuditAction.LoginFailed, ipAddress, userAgent,
-                    "Invalid credentials", cancellationToken);
+                failureLogged = true;
+                await LogRegistrationAsync(processId, null, usernameOrEmail,
+                    RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                    "Invalid credentials", ipAddress, userAgent, cancellationToken);
                 throw new UnauthorizedAccessException("Invalid credentials");
             }
 
@@ -712,22 +976,26 @@ public sealed class AdminAuthService : IAdminAuthService
                 {
                     await _redisSessionService.IncrementCounterAsync($"auth:login:attempts:user:{admin.UserName}", 300, cancellationToken);
                 }
-                await LogAuditAsync(admin.Id, AdminAuditAction.LoginFailed, ipAddress, userAgent,
-                    "Invalid password", cancellationToken);
+                failureLogged = true;
+                await LogRegistrationAsync(processId, admin.Id, admin.Email,
+                    RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                    "Invalid credentials", ipAddress, userAgent, cancellationToken);
                 throw new UnauthorizedAccessException("Invalid credentials");
             }
 
             // CHECK: 2FA MUST be enabled for admins
             if (!admin.TwoFactorEnabled)
             {
-                await LogAuditAsync(admin.Id, AdminAuditAction.LoginFailed, ipAddress, userAgent,
-                    "2FA not enabled", cancellationToken);
+                failureLogged = true;
+                await LogRegistrationAsync(processId, admin.Id, admin.Email,
+                    RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                    "2FA not enabled", ipAddress, userAgent, cancellationToken);
                 _logger.LogWarning("Admin {AdminId} attempted login without 2FA enabled", admin.Id);
                 throw new UnauthorizedAccessException("2FA is required for admin accounts");
             }
 
             // Generate temporary session token (5 min)
-            var sessionId = Guid.NewGuid().ToString();
+            var sessionId = processId.ToString();
             var tempToken = _jwtTokenGenerator.GenerateToken(admin, isTempToken: true,
                 context: new TokenContext { SessionId = sessionId, TwoFactorRequired = true });
 
@@ -745,6 +1013,9 @@ public sealed class AdminAuthService : IAdminAuthService
             // await _authRepository.UpdateLastLoginAttemptAsync(admin.Id, cancellationToken);
 
             _logger.LogInformation("Admin {AdminId} initiated login (awaiting 2FA)", admin.Id);
+            await LogRegistrationAsync(processId, admin.Id, admin.Email,
+                RegistrationAuditAction.LoginStepSucceeded, AuditOutcome.Succeeded,
+                null, ipAddress, userAgent, cancellationToken);
 
             return new AdminLoginResponse(
                 Token: tempToken,
@@ -755,10 +1026,22 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (UnauthorizedAccessException)
         {
+            if (!failureLogged)
+            {
+                await LogRegistrationAsync(processId, null, usernameOrEmail,
+                    RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                    "LOGIN_REJECTED", ipAddress, userAgent, cancellationToken);
+            }
             throw;
         }
         catch (Exception ex)
         {
+            if (!failureLogged)
+            {
+                await LogRegistrationAsync(processId, null, usernameOrEmail,
+                    RegistrationAuditAction.LoginFailed, AuditOutcome.Failed,
+                    "LOGIN_ERROR", ipAddress, userAgent, cancellationToken);
+            }
             _logger.LogError(ex, "Admin login error");
             throw new InvalidOperationException("Login failed", ex);
         }
@@ -775,10 +1058,30 @@ public sealed class AdminAuthService : IAdminAuthService
         string? userAgent = null,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.TryParse(sessionId, out var parsedProcessId)
+            ? parsedProcessId
+            : Guid.NewGuid();
+        var outcomeLogged = false;
+        await LogRegistrationAsync(processId, adminId, null,
+            RegistrationAuditAction.TwoFactorVerificationStarted, AuditOutcome.Started,
+            null, ipAddress, userAgent, cancellationToken);
+
         if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            outcomeLogged = true;
+            await LogRegistrationAsync(processId, adminId, null,
+                RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed,
+                "SESSION_ID_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Session ID is required", nameof(sessionId));
+        }
         if (string.IsNullOrWhiteSpace(code))
+        {
+            outcomeLogged = true;
+            await LogRegistrationAsync(processId, adminId, null,
+                RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed,
+                "CODE_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
         try
         {
@@ -794,6 +1097,8 @@ public sealed class AdminAuthService : IAdminAuthService
             var admin = await _authRepository.GetAdminByIdAsync(adminId, cancellationToken);
             if (admin == null)
                 throw new UnauthorizedAccessException("Admin not found");
+            if (admin.Status != UserStatus.Active)
+                throw new UnauthorizedAccessException("Admin account is not active");
 
             // Check if 2FA is enabled
             if (!admin.TwoFactorEnabled || string.IsNullOrWhiteSpace(admin.TwoFactorSecret))
@@ -822,15 +1127,22 @@ public sealed class AdminAuthService : IAdminAuthService
                 
                 if (isBackupCodeValid && matchedIndex.HasValue)
                 {
-                    // Remove used backup code
-                    var updatedBackupCodes = hashedBackupCodes.Where((_, i) => i != matchedIndex.Value).ToArray();
-                    var updatedJson = System.Text.Json.JsonSerializer.Serialize(updatedBackupCodes);
-                    await _authRepository.UpdateAdminBackupCodesAsync(adminId, updatedJson, cancellationToken);
+                    var updatedJson = SerializeBackupCodes(
+                        hashedBackupCodes.Where((_, i) => i != matchedIndex.Value));
+                    isCodeValid = await _authRepository.TryUpdateAdminTwoFactorAsync(
+                        adminId,
+                        admin.TwoFactorSecret,
+                        admin.BackupCodes,
+                        admin.TwoFactorSecret,
+                        updatedJson,
+                        cancellationToken);
 
-                    await LogAuditAsync(adminId, AdminAuditAction.BackupCodeUsed, ipAddress, userAgent,
-                        $"Backup code used, {updatedBackupCodes.Length} remaining", cancellationToken);
-                    
-                    isCodeValid = true;
+                    if (isCodeValid)
+                    {
+                        await LogRegistrationAsync(processId, adminId, admin.Email,
+                            RegistrationAuditAction.BackupCodeUsed, AuditOutcome.Succeeded,
+                            null, ipAddress, userAgent, cancellationToken);
+                    }
                 }
             }
 
@@ -849,8 +1161,10 @@ public sealed class AdminAuthService : IAdminAuthService
                     _logger.LogWarning("2FA session locked for {SessionId} after {Attempts} failed attempts", sessionId, failedAttempts);
                 }
 
-                await LogAuditAsync(adminId, AdminAuditAction.TwoFactorVerifyFailed, ipAddress, userAgent,
-                    $"Invalid 2FA code (attempt {failedAttempts}/{maxTwoFactorAttempts})", cancellationToken);
+                outcomeLogged = true;
+                await LogRegistrationAsync(processId, adminId, admin.Email,
+                    RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed,
+                    null, ipAddress, userAgent, cancellationToken);
                 throw new UnauthorizedAccessException("Invalid 2FA code");
             }
 
@@ -861,11 +1175,13 @@ public sealed class AdminAuthService : IAdminAuthService
             var expiresAt = DateTimeOffset.UtcNow.AddMinutes(60).ToUnixTimeSeconds();
 
             // Log successful 2FA
-            await LogAuditAsync(adminId, AdminAuditAction.TwoFactorVerifySuccess, ipAddress, userAgent,
-                "2FA verification successful", cancellationToken);
-
-            await LogAuditAsync(adminId, AdminAuditAction.LoginSuccess, ipAddress, userAgent,
-                "Admin login completed successfully", cancellationToken);
+            await LogRegistrationAsync(processId, adminId, admin.Email,
+                RegistrationAuditAction.TwoFactorVerificationSucceeded, AuditOutcome.Succeeded,
+                null, ipAddress, userAgent, cancellationToken);
+            await LogRegistrationAsync(processId, adminId, admin.Email,
+                RegistrationAuditAction.LoginSucceeded, AuditOutcome.Succeeded,
+                null, ipAddress, userAgent, cancellationToken);
+            outcomeLogged = true;
 
             // 🔐 SECURITY: Clean up 2FA session and attempt tracking after successful verification
             // This prevents "ghost locks" and ensures fresh state on next login
@@ -883,10 +1199,22 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (UnauthorizedAccessException)
         {
+            if (!outcomeLogged)
+            {
+                await LogRegistrationAsync(processId, adminId, null,
+                    RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed,
+                    "TWO_FACTOR_REJECTED", ipAddress, userAgent, cancellationToken);
+            }
             throw;
         }
         catch (Exception ex)
         {
+            if (!outcomeLogged)
+            {
+                await LogRegistrationAsync(processId, adminId, null,
+                    RegistrationAuditAction.TwoFactorVerificationFailed, AuditOutcome.Failed,
+                    "TWO_FACTOR_ERROR", ipAddress, userAgent, cancellationToken);
+            }
             _logger.LogError(ex, "2FA verification error for admin {AdminId}", adminId);
             throw new InvalidOperationException("2FA verification failed", ex);
         }
@@ -904,7 +1232,11 @@ public sealed class AdminAuthService : IAdminAuthService
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(code))
+        {
+            await LogAuditAsync(adminId, AdminAuditAction.TwoFactorDisabled, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "CODE_REQUIRED");
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
         try
         {
@@ -932,6 +1264,8 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (Exception ex)
         {
+            await LogAuditAsync(adminId, AdminAuditAction.TwoFactorDisabled, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "TWO_FACTOR_DISABLE_FAILED");
             _logger.LogError(ex, "Failed to disable 2FA for admin {AdminId}", adminId);
             throw;
         }
@@ -948,8 +1282,10 @@ public sealed class AdminAuthService : IAdminAuthService
     {
         try
         {
-            await LogAuditAsync(adminId, AdminAuditAction.LogoutSuccess, ipAddress, userAgent,
-                "Admin logged out", cancellationToken);
+            var admin = await _authRepository.GetAdminByIdAsync(adminId, cancellationToken);
+            await LogRegistrationAsync(Guid.NewGuid(), adminId, admin?.Email,
+                RegistrationAuditAction.LogoutSucceeded, AuditOutcome.Succeeded,
+                null, ipAddress, userAgent, cancellationToken);
 
             _logger.LogInformation("Admin {AdminId} logged out", adminId);
             return true;
@@ -972,26 +1308,61 @@ public sealed class AdminAuthService : IAdminAuthService
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(code))
+        {
+            await LogAuditAsync(adminId, AdminAuditAction.BackupCodesRegenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "CODE_REQUIRED");
             throw new ArgumentException("Code is required", nameof(code));
+        }
 
         try
         {
             var admin = await _authRepository.GetAdminByIdAsync(adminId, cancellationToken);
             if (admin == null)
                 throw new UnauthorizedAccessException("Admin not found");
+            if (admin.Status != UserStatus.Active
+                || !admin.TwoFactorEnabled
+                || string.IsNullOrWhiteSpace(admin.TwoFactorSecret))
+                throw new InvalidOperationException("Two-factor authentication is not enabled.");
 
-            // Verify code
+            var lockKey = $"admin-2fa-manage:{adminId:N}";
+            if (await _redisSessionService.IsSessionLockedAsync(lockKey, cancellationToken))
+                throw new UnauthorizedAccessException("Too many invalid 2FA attempts. Try again later.");
+
+            // A recovery code is accepted here as a one-time step-up and is invalidated by rotation.
             var decryptedSecret = _encryptionService.Decrypt(admin.TwoFactorSecret!);
-            if (!_twoFactorService.VerifyCode(decryptedSecret, code))
+            var isValid = _twoFactorService.VerifyCode(decryptedSecret, code);
+            if (!isValid && !string.IsNullOrWhiteSpace(admin.BackupCodes))
+            {
+                var existingCodes = string.IsNullOrWhiteSpace(admin.BackupCodes)
+                    ? Array.Empty<string>()
+                    : System.Text.Json.JsonSerializer.Deserialize<string[]>(admin.BackupCodes) ?? [];
+                isValid = _twoFactorService.VerifyBackupCode(code, existingCodes).IsValid;
+            }
+
+            if (!isValid)
+            {
+                var attempts = await _redisSessionService.IncrementFailedAttemptsAsync(lockKey, cancellationToken);
+                if (attempts >= 5)
+                    await _redisSessionService.LockSessionAsync(lockKey, 600, cancellationToken);
                 throw new UnauthorizedAccessException("Invalid 2FA code");
+            }
 
             // Generate new backup codes
             var backupCodes = _twoFactorService.GenerateBackupCodes();
             var hashedBackupCodes = backupCodes.Select(c => _twoFactorService.HashBackupCode(c)).ToArray();
             var backupCodesJson = System.Text.Json.JsonSerializer.Serialize(hashedBackupCodes);
 
-            await _authRepository.UpdateAdminBackupCodesAsync(adminId, backupCodesJson, cancellationToken);
+            var updated = await _authRepository.TryUpdateAdminTwoFactorAsync(
+                adminId,
+                admin.TwoFactorSecret!,
+                admin.BackupCodes,
+                admin.TwoFactorSecret!,
+                backupCodesJson,
+                cancellationToken);
+            if (!updated)
+                throw new InvalidOperationException("2FA settings changed. Please retry the operation.");
 
+            await _redisSessionService.DeleteSessionAsync(lockKey, cancellationToken);
             await LogAuditAsync(adminId, AdminAuditAction.BackupCodesRegenerated, ipAddress, userAgent,
                 "Backup codes regenerated", cancellationToken);
 
@@ -1001,10 +1372,20 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (Exception ex)
         {
+            await LogAuditAsync(adminId, AdminAuditAction.BackupCodesRegenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "BACKUP_CODES_REGENERATION_FAILED");
             _logger.LogError(ex, "Failed to regenerate backup codes for admin {AdminId}", adminId);
             throw;
         }
     }
+
+    private static string SerializeBackupCodes(IEnumerable<string> backupCodes)
+        => System.Text.Json.JsonSerializer.Serialize(backupCodes);
+
+    private sealed record AuthenticatorReplacementSession(
+        string NewSecret,
+        string ExpectedEncryptedSecret,
+        string ExpectedBackupCodes);
 
     /// <summary>
     /// Log to admin audit log
@@ -1015,73 +1396,63 @@ public sealed class AdminAuthService : IAdminAuthService
         string? ipAddress,
         string? userAgent,
         string? details,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AuditOutcome outcome = AuditOutcome.Succeeded,
+        string? errorCode = null)
     {
-        try
-        {
-            if (!adminId.HasValue)
-                return;
+        if (adminId is null || adminId == Guid.Empty)
+            throw new ArgumentException("Admin ID is required for an admin audit event.", nameof(adminId));
 
-            var log = new AdminAuditLogEntity
-            {
-                Id = Guid.NewGuid(),
-                AdminId = adminId.Value,
-                Action = action,
-                IpAddress = ipAddress,
-                UserAgent = userAgent,
-                CreatedAt = DateTimeOffset.UtcNow,
-                Details = details
-            };
-
-            await _auditLogRepository.AddAsync(log, cancellationToken);
-            await _auditLogRepository.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to log audit entry");
-        }
+        await _auditService.LogAdminActionAsync(
+            new AdminAuditEvent(
+                adminId.Value,
+                action,
+                outcome,
+                ErrorCode: outcome == AuditOutcome.Failed ? errorCode ?? action.ToString() : null,
+                IpAddress: ipAddress,
+                UserAgent: userAgent,
+                Details: details),
+            cancellationToken);
     }
 
     /// <summary>
     /// Log to admin registration log
     /// </summary>
     private async Task LogRegistrationAsync(
-        Guid? invitationId,
+        Guid? processId,
         Guid? adminId,
         string? email,
-        AdminRegistrationAction action,
-        AdminRegistrationLogStatus status,
-        string? errorMessage,
+        RegistrationAuditAction action,
+        AuditOutcome outcome,
+        string? errorCode,
         string? ipAddress,
         string? userAgent,
         CancellationToken cancellationToken)
     {
-        try
-        {
-            if (!invitationId.HasValue && string.IsNullOrEmpty(email))
-                return;
+        await _auditService.LogRegistrationAsync(
+            new RegistrationAuditEvent(
+                adminId,
+                processId,
+                action,
+                outcome,
+                SubjectIdentifier: email,
+                IpAddress: ipAddress,
+                UserAgent: userAgent,
+                ErrorCode: outcome == AuditOutcome.Failed ? errorCode ?? action.ToString() : null),
+            cancellationToken);
+    }
 
-            var log = new AdminRegistrationLogEntity
-            {
-                Id = Guid.NewGuid(),
-                InvitationId = invitationId ?? Guid.Empty,
-                AdminId = adminId,
-                Email = email ?? string.Empty,
-                Action = action,
-                Status = status,
-                IpAddress = ipAddress,
-                UserAgent = userAgent,
-                ErrorMessage = errorMessage,
-                CreatedAt = DateTimeOffset.UtcNow
-            };
+    private static Guid? ExtractProcessId(string? registrationData)
+    {
+        if (string.IsNullOrWhiteSpace(registrationData))
+            return null;
 
-            await _registrationLogRepository.AddAsync(log, cancellationToken);
-            await _registrationLogRepository.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to log registration entry");
-        }
+        using var document = System.Text.Json.JsonDocument.Parse(registrationData);
+        return document.RootElement.TryGetProperty("ProcessId", out var processIdElement) &&
+            processIdElement.TryGetGuid(out var processId) &&
+            processId != Guid.Empty
+                ? processId
+                : null;
     }
 
     /// <summary>
@@ -1096,12 +1467,26 @@ public sealed class AdminAuthService : IAdminAuthService
         string? userAgent = null,
         CancellationToken cancellationToken = default)
     {
+        var processId = Guid.NewGuid();
+        await LogRegistrationAsync(processId, null, email,
+            RegistrationAuditAction.RegistrationStarted, AuditOutcome.Started,
+            null, ipAddress, userAgent, cancellationToken);
+
         if (string.IsNullOrWhiteSpace(username))
+        {
+            await LogRegistrationAsync(processId, null, email, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, "USERNAME_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Username is required", nameof(username));
+        }
         if (string.IsNullOrWhiteSpace(email))
+        {
+            await LogRegistrationAsync(processId, null, null, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, "EMAIL_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Email is required", nameof(email));
+        }
         if (string.IsNullOrWhiteSpace(password))
+        {
+            await LogRegistrationAsync(processId, null, email, RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed, "PASSWORD_REQUIRED", ipAddress, userAgent, cancellationToken);
             throw new ArgumentException("Password is required", nameof(password));
+        }
 
         try
         {
@@ -1140,7 +1525,7 @@ public sealed class AdminAuthService : IAdminAuthService
             var passwordHash = _passwordHasher.HashPassword(tempUser, password);
 
             // Create temporary bootstrap data (stored in Redis, expires after 10 minutes)
-            var registrationSessionId = Guid.NewGuid().ToString();
+            var registrationSessionId = processId.ToString();
             
             // Store all super admin data in Redis with TTL of 10 minutes
             var bootstrapData = new
@@ -1151,6 +1536,7 @@ public sealed class AdminAuthService : IAdminAuthService
                 FirstName = "Super",
                 LastName = "Admin",
                 PasswordHash = passwordHash,
+                ProcessId = processId,
                 IsSuperAdmin = true,
                 RegistrationStep = "pending_2fa",
                 CreatedAt = DateTimeOffset.UtcNow
@@ -1163,11 +1549,6 @@ public sealed class AdminAuthService : IAdminAuthService
                 bootstrapJson,
                 TwoFactorSetupSessionTimeoutSeconds,
                 ct: cancellationToken);
-
-            // Log bootstrap step 1 completion (not yet account creation)
-            await LogRegistrationAsync(null, null, email,
-                AdminRegistrationAction.RegistrationStarted, AdminRegistrationLogStatus.Success,
-                "Super Admin bootstrap started, awaiting 2FA setup", ipAddress, userAgent, cancellationToken);
 
             _logger.LogInformation(
                 "Super Admin bootstrap STEP 1: Temporary data stored in Redis for adminId {AdminId}, sessionId {SessionId}, " +
@@ -1194,11 +1575,17 @@ public sealed class AdminAuthService : IAdminAuthService
         }
         catch (InvalidOperationException ex)
         {
+            await LogRegistrationAsync(processId, null, email,
+                RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                "BOOTSTRAP_REJECTED", ipAddress, userAgent, cancellationToken);
             _logger.LogWarning(ex, "Bootstrap failed: {Message}", ex.Message);
             throw;
         }
         catch (Exception ex)
         {
+            await LogRegistrationAsync(processId, null, email,
+                RegistrationAuditAction.RegistrationFailed, AuditOutcome.Failed,
+                "BOOTSTRAP_ERROR", ipAddress, userAgent, cancellationToken);
             _logger.LogError(ex, "Bootstrap error");
             throw new InvalidOperationException("Super Admin bootstrap failed", ex);
         }
@@ -1215,14 +1602,27 @@ public sealed class AdminAuthService : IAdminAuthService
         string[]? permissions = null,
         string? ipAddress = null,
         string? userAgent = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool resendExisting = false)
     {
         if (string.IsNullOrWhiteSpace(email))
+        {
+            await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "EMAIL_REQUIRED");
             throw new ArgumentException("Email is required", nameof(email));
+        }
         if (string.IsNullOrWhiteSpace(firstName))
+        {
+            await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "FIRST_NAME_REQUIRED");
             throw new ArgumentException("First name is required", nameof(firstName));
+        }
         if (string.IsNullOrWhiteSpace(lastName))
+        {
+            await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "LAST_NAME_REQUIRED");
             throw new ArgumentException("Last name is required", nameof(lastName));
+        }
 
         try
         {
@@ -1240,39 +1640,75 @@ public sealed class AdminAuthService : IAdminAuthService
             }
 
             // Generate invitation token
-            var token = await _invitationService.GenerateInvitationAsync(
+            var invitation = await _invitationService.GenerateInvitationAsync(
                 email, firstName, lastName, superAdminId,
                 expiryHours: 48,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                replaceExisting: resendExisting);
 
-            // Log invitation
-            await LogRegistrationAsync(null, superAdminId, email,
-                AdminRegistrationAction.InvitationGenerated, AdminRegistrationLogStatus.Success,
-                $"Admin invited with permissions: {string.Join(",", permissions ?? [])}",
-                ipAddress, userAgent, cancellationToken);
+            try
+            {
+                await _invitationEmailService.SendInvitationAsync(
+                    email,
+                    firstName,
+                    invitation.Token,
+                    invitation.ExpiresAtUtc,
+                    cancellationToken);
+            }
+            catch (Exception deliveryException)
+            {
+                try
+                {
+                    await _invitationService.RevokeAsync(invitation.Id, CancellationToken.None);
+                }
+                catch (Exception revocationException)
+                {
+                    throw new AggregateException(
+                        "Invitation email delivery failed and the pending invitation could not be revoked.",
+                        deliveryException,
+                        revocationException);
+                }
+
+                throw new InvalidOperationException("Failed to deliver the administrator invitation email.", deliveryException);
+            }
+
+            if (invitation.ReplacedInvitationId is Guid previousInvitationId)
+            {
+                await _invitationService.RevokeAsync(previousInvitationId, cancellationToken);
+            }
 
             await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
-                $"Admin invitation created for {email}", cancellationToken);
+                invitation.ReplacedInvitationId.HasValue
+                    ? "Admin invitation email resent; previous invitation revoked"
+                    : "Admin invitation email sent",
+                cancellationToken);
 
-            _logger.LogInformation("Admin invitation created for {Email} by {SuperAdminId}", email, superAdminId);
-
-            // TODO: Send email with invitation link (implement email service later)
-            // For now, return URL that can be used for testing
-            var invitationUrl = $"https://yourapp.com/admin/register?token={token}";
+            _logger.LogInformation("Admin invitation email sent by {SuperAdminId}", superAdminId);
 
             return new AdminInvitationResponse(
-                Token: token,
                 Email: email,
-                ExpiresAt: DateTimeOffset.UtcNow.AddHours(48).ToString("O"),
-                InvitationUrl: invitationUrl
+                ExpiresAt: invitation.ExpiresAtUtc,
+                Message: invitation.ReplacedInvitationId.HasValue
+                    ? "Nowe zaproszenie przekazano do serwera pocztowego, a poprzednie unieważniono."
+                    : "Wiadomość z zaproszeniem została przekazana do serwera pocztowego."
             );
+        }
+        catch (ActiveAdminInvitationException)
+        {
+            await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "ACTIVE_INVITATION_EXISTS");
+            throw;
         }
         catch (UnauthorizedAccessException)
         {
+            await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "INVITATION_FORBIDDEN");
             throw;
         }
         catch (Exception ex)
         {
+            await LogAuditAsync(superAdminId, AdminAuditAction.InvitationGenerated, ipAddress, userAgent,
+                null, cancellationToken, AuditOutcome.Failed, "INVITATION_ERROR");
             _logger.LogError(ex, "Admin invitation failed");
             throw new InvalidOperationException("Failed to create admin invitation", ex);
         }
@@ -1295,6 +1731,20 @@ public interface IAdminAuthService
     Task<AdminTwoFactorCompleteResponse> SetupTwoFactorEnableAsync(
         Guid adminId, string code, string sessionId, string registrationSessionId,
         string? ipAddress = null, string? userAgent = null,
+        CancellationToken cancellationToken = default);
+
+    Task<AdminTwoFactorSetupResponse> BeginAuthenticatorReplacementAsync(
+        Guid adminId, string currentCode,
+        string? ipAddress = null, string? userAgent = null,
+        CancellationToken cancellationToken = default);
+
+    Task<AdminTwoFactorCompleteResponse> ConfirmAuthenticatorReplacementAsync(
+        Guid adminId, string sessionId, string code,
+        string? ipAddress = null, string? userAgent = null,
+        CancellationToken cancellationToken = default);
+
+    Task<AdminTwoFactorStatusResponse> GetTwoFactorStatusAsync(
+        Guid adminId,
         CancellationToken cancellationToken = default);
 
     Task<AdminLoginResponse> AdminLoginAsync(
@@ -1333,5 +1783,6 @@ public interface IAdminAuthService
     Task<AdminInvitationResponse> InviteAdminAsync(
         Guid superAdminId, string email, string firstName, string lastName, string[]? permissions = null,
         string? ipAddress = null, string? userAgent = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool resendExisting = false);
 }

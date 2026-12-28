@@ -70,4 +70,5 @@ public sealed class AdminRequestEntity
     // Navigation properties
     public UserEntity? RequestedByAdmin { get; set; }
     public UserEntity? ApprovedByAdmin { get; set; }
+    public ICollection<AdminRequestCommentEntity> Comments { get; set; } = new List<AdminRequestCommentEntity>();
 }

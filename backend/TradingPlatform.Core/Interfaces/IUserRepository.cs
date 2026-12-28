@@ -19,6 +19,18 @@ public interface IUserRepository
     
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 
+    Task<int> UnblockExpiredUsersAsync(
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> TryUpdateTwoFactorAsync(
+        Guid userId,
+        string expectedSecret,
+        string expectedBackupCodes,
+        string updatedSecret,
+        string updatedBackupCodes,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Update user's last login timestamp to current UTC time
     /// </summary>

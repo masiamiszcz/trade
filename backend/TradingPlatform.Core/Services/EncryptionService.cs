@@ -25,7 +25,7 @@ public sealed class EncryptionService : IEncryptionService
         var settings = options.Value ?? throw new ArgumentNullException(nameof(options));
         
         if (string.IsNullOrWhiteSpace(settings.MasterKey))
-            throw new InvalidOperationException("Master key not configured in appsettings.json");
+            throw new InvalidOperationException("Encryption master key is not configured.");
         
         if (settings.MasterKey.Length < 32)
             throw new InvalidOperationException("Master key must be at least 32 characters");

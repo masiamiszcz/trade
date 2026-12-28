@@ -1,5 +1,7 @@
+using System.IdentityModel.Tokens.Jwt;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using TradingPlatform.Core.Exceptions;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Models;
 
@@ -20,6 +22,10 @@ public sealed record UserRegisterComplete2FARequest(
     string SessionId,
     string Code);
 
+public sealed record UserRegisterVerifyEmailRequest(string Token);
+
+public sealed record UserRegisterResendEmailRequest(Guid RegistrationId);
+
 public sealed record UserLoginInitialRequest(
     string UserNameOrEmail,
     string Password);
@@ -28,7 +34,7 @@ public sealed record UserVerifyLogin2FARequest(
     string SessionId,
     string Code);
 
-public sealed record UserSetup2FAInitialRequest();
+public sealed record UserSetup2FAInitialRequest(string Code);
 
 public sealed record UserSetup2FAEnableRequest(
     string SessionId,
@@ -37,35 +43,33 @@ public sealed record UserSetup2FAEnableRequest(
 public sealed record UserDisable2FARequest(
     string Code);
 
+public sealed record UserRegenerateBackupCodesRequest(string Code);
+
 /// <summary>
 /// User Authentication Controller
 /// Handles mandatory 2FA during registration and optional 2FA during login
 /// 
-/// Flow:
-/// 1. POST /register - Get TOTP secret + QR code (temp token)
-/// 2. POST /register/verify-2fa - Verify 2FA code, create user (final token)
-/// 3. POST /login - Login (returns final token if 2FA disabled, temp token if enabled)
-/// 4. POST /verify-2fa - Verify login 2FA code (final token)
-/// 5. POST /2fa-setup - Setup 2FA for authenticated user
-/// 6. POST /2fa-enable - Enable 2FA after verification
-/// 7. POST /2fa-disable - Disable 2FA
-/// 8. GET /2fa-status - Get 2FA status
+/// Registration flow:
+/// 1. POST /register - Validate details and send an email confirmation link
+/// 2. POST /register/verify-email - Confirm email and return a temporary 2FA session
+/// 3. POST /register/verify-2fa - Verify 2FA, create user and return final token
 /// </summary>
 [ApiController]
 [Route("api/user")]
 public sealed class UserAuthController : ControllerBase
 {
     private readonly IUserAuthService _userAuthService;
+    private readonly IRedisSessionService _redisSessionService;
 
-    public UserAuthController(IUserAuthService userAuthService)
+    public UserAuthController(
+        IUserAuthService userAuthService,
+        IRedisSessionService redisSessionService)
     {
         _userAuthService = userAuthService;
+        _redisSessionService = redisSessionService;
     }
 
-    /// <summary>
-    /// Step 1 of user registration: Generate TOTP secret + QR code
-    /// Returns temporary token for 2FA verification
-    /// </summary>
+    /// <summary>Validate the registration form and send an email confirmation link.</summary>
     [HttpPost("register")]
     [AllowAnonymous]
     public async Task<IActionResult> RegisterInitial([FromBody] UserRegisterInitialRequest request, CancellationToken cancellationToken)
@@ -79,6 +83,56 @@ public sealed class UserAuthController : ControllerBase
             request.BaseCurrency,
             cancellationToken);
         return Ok(response);
+    }
+
+    [HttpPost("register/verify-email")]
+    [AllowAnonymous]
+    public async Task<IActionResult> VerifyRegistrationEmail(
+        [FromBody] UserRegisterVerifyEmailRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await _userAuthService.ConfirmRegistrationEmailAsync(
+                request.Token,
+                cancellationToken);
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
+
+    [HttpPost("register/resend-email")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ResendRegistrationEmail(
+        [FromBody] UserRegisterResendEmailRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await _userAuthService.ResendRegistrationConfirmationAsync(
+                request.RegistrationId,
+                cancellationToken);
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status410Gone, new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
     }
 
     /// <summary>
@@ -116,10 +170,12 @@ public sealed class UserAuthController : ControllerBase
             if (!Guid.TryParse(claims.GetValueOrDefault("userId") ?? claims.GetValueOrDefault("sub"), out var userId))
                 return BadRequest(new { error = "Invalid user ID in token" });
 
-            // 🔐 SECURITY: Extract sessionId (pointer to Redis where secret, password, backup codes, registration data are stored)
+            // The token's session ID is authoritative; the body value is checked for consistency.
             var sessionId = claims.GetValueOrDefault("session_id");
             if (string.IsNullOrEmpty(sessionId))
                 return BadRequest(new { error = "Session ID missing from token" });
+            if (!string.Equals(request.SessionId, sessionId, StringComparison.Ordinal))
+                return BadRequest(new { error = "Session ID does not match the registration session" });
 
             // 🔐 SECURITY: Extract user metadata from Redis session (NOT from JWT claims!)
             // This ensures frontend cannot modify registration data
@@ -128,7 +184,13 @@ public sealed class UserAuthController : ControllerBase
                 return BadRequest(new { error = "Registration session not found - please start registration again" });
 
             // Parse registration data from Redis session
-            var registrationData = System.Text.Json.JsonDocument.Parse(registrationSession.TotpSecret).RootElement;
+            using var registrationDocument = System.Text.Json.JsonDocument.Parse(registrationSession.TotpSecret);
+            var registrationData = registrationDocument.RootElement;
+            if (!registrationData.TryGetProperty("EmailConfirmed", out var emailConfirmed) ||
+                !emailConfirmed.GetBoolean())
+            {
+                return Unauthorized(new { error = "Email confirmation is required before 2FA registration" });
+            }
             var username = registrationData.GetProperty("Username").GetString() ?? "";
             var email = registrationData.GetProperty("Email").GetString() ?? "";
             var firstName = registrationData.GetProperty("FirstName").GetString() ?? "";
@@ -166,9 +228,9 @@ public sealed class UserAuthController : ControllerBase
         {
             return Conflict(new { error = ex.Message });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return StatusCode(500, new { error = "Registration verification failed", detail = ex.Message });
+            return StatusCode(500, new { error = "Registration verification failed" });
         }
     }
 
@@ -181,11 +243,24 @@ public sealed class UserAuthController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> LoginInitial([FromBody] UserLoginInitialRequest request, CancellationToken cancellationToken)
     {
-        var response = await _userAuthService.LoginInitialAsync(
-            request.UserNameOrEmail,
-            request.Password,
-            cancellationToken);
-        return Ok(response);
+        try
+        {
+            var response = await _userAuthService.LoginInitialAsync(
+                request.UserNameOrEmail,
+                request.Password,
+                cancellationToken);
+            return Ok(response);
+        }
+        catch (UserAccountBlockedException ex)
+        {
+            return StatusCode(403, new
+            {
+                code = "USER_BLOCKED",
+                message = "Konto użytkownika jest zablokowane.",
+                blockedUntilUtc = ex.BlockedUntilUtc,
+                isPermanent = ex.IsPermanent
+            });
+        }
     }
 
     /// <summary>
@@ -196,6 +271,9 @@ public sealed class UserAuthController : ControllerBase
     [Authorize]
     public async Task<IActionResult> Logout(CancellationToken cancellationToken)
     {
+        if (User.HasClaim("requires_2fa", "true"))
+            return Unauthorized(new { error = "Complete two-factor authentication before logging out." });
+
         var userIdClaim = User.FindFirst("userId")?.Value
             ?? User.FindFirst("sub")?.Value
             ?? User.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
@@ -203,6 +281,15 @@ public sealed class UserAuthController : ControllerBase
         if (!Guid.TryParse(userIdClaim, out var userId))
             return Unauthorized(new { error = "Invalid user token" });
 
+        var tokenId = User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+        var expiration = User.FindFirst(JwtRegisteredClaimNames.Exp)?.Value;
+        if (!Guid.TryParse(tokenId, out _) || !long.TryParse(expiration, out var expiresAt))
+            return Unauthorized(new { error = "Invalid user token" });
+
+        await _redisSessionService.RevokeTokenAsync(
+            tokenId!,
+            DateTimeOffset.FromUnixTimeSeconds(expiresAt),
+            cancellationToken);
         await _userAuthService.UserLogoutAsync(userId, cancellationToken);
         return Ok(new { success = true, message = "User logged out successfully" });
     }
@@ -262,52 +349,116 @@ public sealed class UserAuthController : ControllerBase
         {
             return Conflict(new { error = ex.Message });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return StatusCode(500, new { error = "2FA verification failed", detail = ex.Message });
+            return StatusCode(500, new { error = "2FA verification failed" });
         }
     }
 
     /// <summary>
-    /// Initiate 2FA setup for authenticated user
-    /// Returns TOTP secret + QR code for scanning with authenticator app
+    /// Begin replacing the authenticator for an authenticated user.
+    /// The current authenticator remains active until the new one is confirmed.
     /// </summary>
     [HttpPost("2fa-setup")]
     [Authorize]
     public async Task<IActionResult> Setup2FAInitial([FromBody] UserSetup2FAInitialRequest request, CancellationToken cancellationToken)
     {
+        if (User.HasClaim("requires_2fa", "true"))
+            return Unauthorized(new { error = "Complete login verification before changing 2FA settings." });
+
         var userIdClaim = User.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
         if (string.IsNullOrEmpty(userIdClaim) || !Guid.TryParse(userIdClaim, out var userId))
             return Unauthorized("User ID not found in token");
 
-        var response = await _userAuthService.Setup2FAGenerateAsync(userId, cancellationToken);
-        return Ok(response);
+        try
+        {
+            var response = await _userAuthService.Setup2FAGenerateAsync(userId, request.Code, cancellationToken);
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
     }
 
     /// <summary>
-    /// Enable 2FA after user verifies the TOTP code
-    /// Must be called after user scans QR code and verifies with authenticator app
+    /// Confirm the new authenticator after the user scans its QR code and verifies a TOTP code.
     /// </summary>
     [HttpPost("2fa-enable")]
-    [AllowAnonymous]
+    [Authorize]
     public async Task<IActionResult> Setup2FAEnable([FromBody] UserSetup2FAEnableRequest request, CancellationToken cancellationToken)
     {
-        // Extract userId from JWT token if provided, or use request data
+        if (User.HasClaim("requires_2fa", "true"))
+            return Unauthorized(new { error = "Complete login verification before changing 2FA settings." });
+
         var userIdClaim = User.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
         if (string.IsNullOrEmpty(userIdClaim) || !Guid.TryParse(userIdClaim, out var userId))
             return Unauthorized("User ID not found in token");
 
-        var response = await _userAuthService.Setup2FAEnableAsync(
-            userId,
-            request.SessionId,
-            request.Code,
-            cancellationToken);
-        return Ok(response);
+        try
+        {
+            var response = await _userAuthService.Setup2FAEnableAsync(
+                userId,
+                request.SessionId,
+                request.Code,
+                cancellationToken);
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
     }
 
-    /// <summary>
-    /// Disable 2FA for authenticated user
-    /// </summary>
+    [HttpPost("backup-codes/regenerate")]
+    [Authorize]
+    public async Task<IActionResult> RegenerateBackupCodes(
+        [FromBody] UserRegenerateBackupCodesRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (User.HasClaim("requires_2fa", "true"))
+            return Unauthorized(new { error = "Complete login verification before regenerating backup codes." });
+
+        var userIdClaim = User.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
+        if (!Guid.TryParse(userIdClaim, out var userId))
+            return Unauthorized("User ID not found in token");
+
+        try
+        {
+            var codes = await _userAuthService.RegenerateBackupCodesAsync(userId, request.Code, cancellationToken);
+            return Ok(new { backupCodes = codes, success = true, message = "Nowe kody zapasowe zostały wygenerowane. Zapisz je w bezpiecznym miejscu." });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>Legacy endpoint; disabling 2FA is not supported.</summary>
     [HttpPost("2fa-disable")]
     [Authorize]
     public async Task<IActionResult> Disable2FA([FromBody] UserDisable2FARequest request, CancellationToken cancellationToken)
@@ -327,6 +478,9 @@ public sealed class UserAuthController : ControllerBase
     [Authorize]
     public async Task<IActionResult> Get2FAStatus(CancellationToken cancellationToken)
     {
+        if (User.HasClaim("requires_2fa", "true"))
+            return Unauthorized(new { error = "Complete login verification before checking 2FA settings." });
+
         var userIdClaim = User.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
         if (string.IsNullOrEmpty(userIdClaim) || !Guid.TryParse(userIdClaim, out var userId))
             return Unauthorized("User ID not found in token");

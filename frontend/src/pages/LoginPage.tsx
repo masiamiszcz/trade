@@ -4,8 +4,32 @@ import { useAuth } from '../hooks/useAuth';
 import { authService } from '../services/AuthenticationService';
 import { validateLoginForm } from '../utils/validators';
 import { UserLoginInitialRequest } from '../types/userAuth';
+import { ApiError } from '../services/http/ApiError';
 import './LoginPage.css';
 
+interface BlockedLoginDetails {
+  isPermanent: boolean;
+  blockedUntilUtc: string | null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const getBlockedLoginDetails = (error: unknown): BlockedLoginDetails | null => {
+  if (!(error instanceof ApiError) || error.status !== 403 || !isRecord(error.details)) {
+    return null;
+  }
+
+  const details = error.details;
+  if (details.code !== 'USER_BLOCKED' || typeof details.isPermanent !== 'boolean') {
+    return null;
+  }
+
+  return {
+    isPermanent: details.isPermanent,
+    blockedUntilUtc: typeof details.blockedUntilUtc === 'string' ? details.blockedUntilUtc : null,
+  };
+};
 
 interface LocationState {
   from?: { pathname: string };
@@ -24,6 +48,7 @@ export const LoginPage: React.FC = () => {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [blockedDetails, setBlockedDetails] = useState<BlockedLoginDetails | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -34,6 +59,8 @@ export const LoginPage: React.FC = () => {
 
   const handleChange = (field: keyof UserLoginInitialRequest, value: string) => {
     setLoginData((current) => ({ ...current, [field]: value }));
+    setErrorMessage('');
+    setBlockedDetails(null);
 
     if (touched.has(field)) {
       setFieldErrors((current) => ({
@@ -58,6 +85,7 @@ export const LoginPage: React.FC = () => {
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage('');
+    setBlockedDetails(null);
 
     const errors = validateLoginForm(loginData);
     if (errors.length > 0) {
@@ -87,11 +115,24 @@ export const LoginPage: React.FC = () => {
         setLoading(false);
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Błąd logowania';
-      setErrorMessage(message);
+      const blocked = getBlockedLoginDetails(error);
+      if (blocked) {
+        setBlockedDetails(blocked);
+      } else {
+        const message = error instanceof Error ? error.message : 'Błąd logowania';
+        setErrorMessage(message);
+      }
       setLoading(false);
     }
   };
+
+  const formattedBlockedUntil = (() => {
+    if (!blockedDetails?.blockedUntilUtc) return null;
+    const date = new Date(blockedDetails.blockedUntilUtc);
+    return Number.isNaN(date.getTime())
+      ? null
+      : new Intl.DateTimeFormat('pl-PL', { dateStyle: 'long', timeStyle: 'short' }).format(date);
+  })();
 
   if (auth.isAuthenticated) {
     return <Navigate to={from} replace />;
@@ -139,7 +180,20 @@ export const LoginPage: React.FC = () => {
             {fieldErrors.password && <div className="field-error">{fieldErrors.password}</div>}
           </div>
 
-          {errorMessage && <div className="error-message">{errorMessage}</div>}
+          {blockedDetails ? (
+            <div className="account-blocked-message" role="alert">
+              <strong>Konto jest zablokowane</strong>
+              <p>
+                {blockedDetails.isPermanent
+                  ? 'Blokada jest stała. Skontaktuj się z administratorem.'
+                  : formattedBlockedUntil
+                    ? `Możliwość ponownego logowania od ${formattedBlockedUntil}.`
+                    : 'Blokada jest czasowa. Spróbuj ponownie później.'}
+              </p>
+            </div>
+          ) : errorMessage ? (
+            <div className="error-message" role="alert">{errorMessage}</div>
+          ) : null}
 
           <button type="submit" disabled={loading || !isFormValid()} className="btn-primary">
             {loading ? 'Logowanie...' : 'Zaloguj się'}

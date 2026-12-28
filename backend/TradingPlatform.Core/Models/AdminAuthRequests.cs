@@ -64,6 +64,10 @@ public sealed record AdminRegenerateBackupCodesRequest(
     string Code
 );
 
+public sealed record AdminReplaceAuthenticatorRequest(string Code);
+
+public sealed record AdminReplaceAuthenticatorConfirmRequest(string SessionId, string Code);
+
 /// <summary>
 /// Super Admin request to invite a new admin
 /// </summary>
@@ -75,5 +79,7 @@ public sealed record AdminInviteRequest(
     /// <summary>Last name for admin account</summary>
     string LastName,
     /// <summary>Optional: JSON array of permissions ["ManageInstruments", "ViewAuditLogs"]</summary>
-    string[]? Permissions = null
+    string[]? Permissions = null,
+    /// <summary>Replace an existing pending invitation after a duplicate warning.</summary>
+    bool ResendExisting = false
 );

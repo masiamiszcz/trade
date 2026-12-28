@@ -90,14 +90,21 @@ export const AdminRegisterViaInvitePage: React.FC = () => {
 
       const result = await authService.adminRegisterViaInvite(request);
 
-      if (!result.token) {
-        setError('Nieznany błąd - brak tokenu');
+      if (!result.token || !result.sessionId || !result.requiresTwoFactorSetup) {
+        setError('Nie udało się rozpocząć konfiguracji 2FA. Spróbuj ponownie.');
         setLoading(false);
         return;
       }
 
-      // Admin registered, redirect to dashboard
-      navigate('/admin/dashboard', { replace: true });
+      setSession({
+        token: result.token,
+        sessionId: result.sessionId,
+        username: formData.username,
+        isTempToken: true,
+        requiresTwoFactor: true,
+      });
+
+      navigate('/admin/setup-2fa', { replace: true });
     } catch (err: any) {
       setError(err?.message || 'Nieznany błąd');
       console.error('Registration error:', err);

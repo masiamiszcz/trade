@@ -1,76 +1,81 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useEffect } from 'react';
+import { API_CONFIG } from '../../config/apiConfig';
 import { httpClient } from '../../services/http/HttpClient';
 import { useAdminAuth } from './useAdminAuth';
-import { AuditLog, PaginatedResponse } from '../../types/admin';
+import { UnifiedAuditLog, PaginatedResponse } from '../../types/admin';
 
-export const useAuditLogs = () => {
+export interface AuditLogFilters {
+  search: string;
+  category: string;
+  outcome: string;
+  fromUtc?: string;
+  toUtc?: string;
+  sortBy: string;
+  sortOrder: 'asc' | 'desc';
+}
+
+export const useAuditLogs = (filters: AuditLogFilters) => {
   const { token } = useAdminAuth();
-  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [logs, setLogs] = useState<UnifiedAuditLog[]>([]);
   const [totalCount, setTotalCount] = useState(0);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(25);
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
-  const page = currentPage;
-  const setPage = setCurrentPage;
-
-  // Fetch audit logs from API
-  const fetchLogs = useCallback(async () => {
+  useEffect(() => {
     if (!token) {
       setError('No authentication token found');
+      setLogs([]);
       setLoading(false);
-      return;
+      return undefined;
     }
 
-    console.log('🔍 fetchLogs called - currentPage:', currentPage, 'pageSize:', pageSize);
     setLoading(true);
     setError(null);
 
-    try {
-      console.log('📡 Fetching: /admin/audit-history');
-      const data = await httpClient.fetch<PaginatedResponse<AuditLog>>({
-        url: `/admin/audit-history?page=${currentPage}&pageSize=${pageSize}`,
-        method: 'GET',
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+        sortBy: filters.sortBy,
+        sortOrder: filters.sortOrder,
       });
+      if (filters.search.trim()) params.set('search', filters.search.trim());
+      if (filters.category) params.set('category', filters.category);
+      if (filters.outcome) params.set('outcome', filters.outcome);
+      if (filters.fromUtc) params.set('fromUtc', filters.fromUtc);
+      if (filters.toUtc) params.set('toUtc', filters.toUtc);
 
-      if (data && Array.isArray(data.items)) {
-        console.log('✅ Data received:', data.items.length, 'records');
+      try {
+        const data = await httpClient.fetch<PaginatedResponse<UnifiedAuditLog>>({
+          url: `${API_CONFIG.endpoints.adminAudit.history}?${params.toString()}`,
+          method: 'GET',
+        });
+        if (!active) return;
         setLogs(data.items);
-        setTotalCount(data.totalCount ?? 0);
-        setTotalPages(data.totalPages ?? 1);
-        setCurrentPage(data.page ?? currentPage);
-      } else {
-        console.log('⚠️ Unexpected audit-history payload, falling back to empty array');
+        setTotalCount(data.totalCount);
+        setTotalPages(Math.max(1, data.totalPages ?? 1));
+        setError(null);
+      } catch (err) {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Nie udało się pobrać historii audytu.');
         setLogs([]);
         setTotalCount(0);
         setTotalPages(1);
+      } finally {
+        if (active) setLoading(false);
       }
-      setError(null);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch audit logs';
-      console.log('💥 Error:', message);
-      setError(message);
-      setLogs([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [token, currentPage, pageSize]);
+    }, filters.search ? 300 : 0);
 
-  // Fetch on component mount and when page changes
-  useEffect(() => {
-    console.log('🎯 useEffect triggered - calling fetchLogs');
-    fetchLogs();
-    
-    // ✅ AUTO-REFRESH: Fetch every 10 seconds for FRESH data
-    const refreshInterval = setInterval(() => {
-      console.log('🔄 Auto-refresh triggered');
-      fetchLogs();
-    }, 10000); // 10 seconds
-    
-    return () => clearInterval(refreshInterval);
-  }, [fetchLogs]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [token, page, pageSize, filters, refreshVersion]);
 
   return {
     logs,
@@ -83,5 +88,6 @@ export const useAuditLogs = () => {
     pageSize,
     setPage,
     setPageSize,
+    refresh: () => setRefreshVersion(version => version + 1),
   };
 };

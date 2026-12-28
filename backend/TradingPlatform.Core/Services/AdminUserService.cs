@@ -18,20 +18,20 @@ namespace TradingPlatform.Core.Services;
 public sealed class AdminUserService : IAdminUserService
 {
     private readonly IUserRepository _userRepository;
-    private readonly IAuditLogRepository _auditLogRepository;
+    private readonly IAuditService _auditService;
     private readonly IApprovalService _approvalService;
     private readonly IMapper _mapper;
     private readonly ILogger<AdminUserService> _logger;
 
     public AdminUserService(
         IUserRepository userRepository,
-        IAuditLogRepository auditLogRepository,
+        IAuditService auditService,
         IApprovalService approvalService,
         IMapper mapper,
         ILogger<AdminUserService> logger)
     {
         _userRepository = userRepository;
-        _auditLogRepository = auditLogRepository;
+        _auditService = auditService;
         _approvalService = approvalService;
         _mapper = mapper;
         _logger = logger;
@@ -115,31 +115,24 @@ public sealed class AdminUserService : IAdminUserService
 
             // Log the block action WITH requestedByAdminId
             _logger.LogInformation("📝 [BLOCK] Creating audit log entry with AdminId: {AdminId}", requestedByAdminId);
-            var auditLog = CreateAuditLogEntry(
-                adminId: requestedByAdminId,
-                action: "BLOCK_USER",
-                entityType: "User",
-                entityId: userId,
-                details: new
-                {
-                    userName = user.UserName,
-                    email = user.Email,
-                    reason,
-                    durationMs,
-                    isPermanent = durationMs == 0,
-                    blockedUntilUtc = blockedUntil,
-                    blockTimestamp = DateTimeOffset.UtcNow,
-                    blockedByAdminId = requestedByAdminId
-                });
-
-            _logger.LogInformation("💾 [BLOCK] Adding audit log to repository");
-            await _auditLogRepository.AddAsync(auditLog, cancellationToken);
+            await _auditService.LogAdminActionAsync(
+                new AdminAuditEvent(
+                    requestedByAdminId,
+                    AdminAuditAction.UserBlocked,
+                    AuditOutcome.Succeeded,
+                    TargetType: "User",
+                    TargetId: userId,
+                    Details: new
+                    {
+                        reason,
+                        durationMs,
+                        isPermanent = durationMs == 0,
+                        blockedUntilUtc = blockedUntil
+                    }),
+                cancellationToken);
 
             _logger.LogInformation("💾 [BLOCK] Saving user changes");
             await _userRepository.SaveChangesAsync(cancellationToken);
-
-            _logger.LogInformation("💾 [BLOCK] Saving audit log changes");
-            await _auditLogRepository.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation(
                 "✅ [BLOCK] User {UserId} ({UserName}) blocked successfully. Permanent: {IsPermanent}, UntilUtc: {UntilUtc}, RequestedByAdmin: {AdminId}",
@@ -153,11 +146,29 @@ public sealed class AdminUserService : IAdminUserService
         }
         catch (InvalidOperationException ex)
         {
+            await _auditService.LogAdminActionAsync(
+                new AdminAuditEvent(
+                    requestedByAdminId,
+                    AdminAuditAction.UserBlocked,
+                    AuditOutcome.Failed,
+                    TargetType: "User",
+                    TargetId: userId,
+                    ErrorCode: "USER_BLOCK_REJECTED"),
+                CancellationToken.None);
             _logger.LogWarning(ex, "❌ [BLOCK] User not found: {UserId}", userId);
             throw;
         }
         catch (Exception ex)
         {
+            await _auditService.LogAdminActionAsync(
+                new AdminAuditEvent(
+                    requestedByAdminId,
+                    AdminAuditAction.UserBlocked,
+                    AuditOutcome.Failed,
+                    TargetType: "User",
+                    TargetId: userId,
+                    ErrorCode: "USER_BLOCK_ERROR"),
+                CancellationToken.None);
             _logger.LogError(ex, "❌ [BLOCK] Error blocking user {UserId}: {Message}", userId, ex.Message);
             _logger.LogError(ex, "❌ [BLOCK] Stack trace: {StackTrace}", ex.StackTrace);
             throw;
@@ -170,6 +181,8 @@ public sealed class AdminUserService : IAdminUserService
         Guid requestedByAdminId,
         CancellationToken cancellationToken = default)
     {
+        try
+        {
         _logger.LogInformation(
             "🔓 [UNBLOCK] Processing unblock for user {UserId} by admin {AdminId}",
             userId,
@@ -205,24 +218,18 @@ public sealed class AdminUserService : IAdminUserService
 
         // Log the unblock action WITH requestedByAdminId
         _logger.LogInformation("📝 [UNBLOCK] Creating audit log entry with AdminId: {AdminId}", requestedByAdminId);
-        var auditLog = CreateAuditLogEntry(
-            adminId: requestedByAdminId,
-            action: "UNBLOCK_USER",
-            entityType: "User",
-            entityId: userId,
-            details: new
-            {
-                userName = user.UserName,
-                email = user.Email,
-                reason,
-                unblockTimestamp = DateTimeOffset.UtcNow,
-                unblockedByAdminId = requestedByAdminId
-            });
+        await _auditService.LogAdminActionAsync(
+            new AdminAuditEvent(
+                requestedByAdminId,
+                AdminAuditAction.UserUnblocked,
+                AuditOutcome.Succeeded,
+                TargetType: "User",
+                TargetId: userId,
+                Details: new { reason }),
+            cancellationToken);
 
         _logger.LogInformation("💾 [UNBLOCK] Saving changes");
-        await _auditLogRepository.AddAsync(auditLog, cancellationToken);
         await _userRepository.SaveChangesAsync(cancellationToken);
-        await _auditLogRepository.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "✅ [UNBLOCK] User {UserId} ({UserName}) unblocked successfully by admin {AdminId}",
@@ -231,6 +238,20 @@ public sealed class AdminUserService : IAdminUserService
             requestedByAdminId);
 
         return unblockedUser;
+        }
+        catch (Exception)
+        {
+            await _auditService.LogAdminActionAsync(
+                new AdminAuditEvent(
+                    requestedByAdminId,
+                    AdminAuditAction.UserUnblocked,
+                    AuditOutcome.Failed,
+                    TargetType: "User",
+                    TargetId: userId,
+                    ErrorCode: "USER_UNBLOCK_FAILED"),
+                CancellationToken.None);
+            throw;
+        }
     }
 
     // ===== DELETION REQUEST OPERATIONS =====
@@ -287,6 +308,8 @@ public sealed class AdminUserService : IAdminUserService
         Guid approvedByAdminId,
         CancellationToken cancellationToken = default)
     {
+        try
+        {
         _logger.LogInformation(
             "Executing approved deletion for user {UserId} (approved by admin {ApprovedByAdminId})",
             userId,
@@ -318,31 +341,21 @@ public sealed class AdminUserService : IAdminUserService
             userId);
 
         // Log the deletion with full audit trail
-        var detailsObj = new
-        {
-            userId = userId,
-            reason = request.Reason,
-            requestedBy = request.RequestedByAdminId,
-            approvedBy = approvedByAdminId,
-            executedAt = DateTimeOffset.UtcNow,
-            userEmail = user.Email,
-            userName = user.UserName
-        };
-
-        var auditLog = new AuditLog(
-            Id: Guid.NewGuid(),
-            AdminId: approvedByAdminId,
-            Action: "USER_DELETE",
-            EntityType: "User",
-            EntityId: userId,
-            Details: JsonSerializer.Serialize(detailsObj, new JsonSerializerOptions { WriteIndented = true }),
-            IpAddress: "N/A",
-            CreatedAtUtc: DateTimeOffset.UtcNow
-        );
-
-        await _auditLogRepository.AddAsync(auditLog, cancellationToken);
+        await _auditService.LogAdminActionAsync(
+            new AdminAuditEvent(
+                approvedByAdminId,
+                AdminAuditAction.UserDeleted,
+                AuditOutcome.Succeeded,
+                TargetType: "User",
+                TargetId: userId,
+                RequestId: request.Id,
+                Details: new
+                {
+                    reason = request.Reason,
+                    requestedBy = request.RequestedByAdminId
+                }),
+            cancellationToken);
         await _userRepository.SaveChangesAsync(cancellationToken);
-        await _auditLogRepository.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Audit log created for user deletion: {UserId} by admin {ApprovedByAdminId}",
@@ -350,28 +363,23 @@ public sealed class AdminUserService : IAdminUserService
             approvedByAdminId);
 
         return deletedUser;
+        }
+        catch (Exception)
+        {
+            await _auditService.LogAdminActionAsync(
+                new AdminAuditEvent(
+                    approvedByAdminId,
+                    AdminAuditAction.UserDeleted,
+                    AuditOutcome.Failed,
+                    TargetType: "User",
+                    TargetId: userId,
+                    RequestId: request.Id,
+                    ErrorCode: "USER_DELETE_FAILED"),
+                CancellationToken.None);
+            throw;
+        }
     }
 
     // ===== HELPER METHODS =====
 
-    /// <summary>
-    /// Creates an audit log entry with standardized format
-    /// </summary>
-    private static AuditLog CreateAuditLogEntry(
-        Guid adminId,
-        string action,
-        string? entityType,
-        Guid? entityId,
-        object details)
-    {
-        return new AuditLog(
-            Id: Guid.NewGuid(),
-            AdminId: adminId,
-            Action: action,
-            EntityType: entityType,
-            EntityId: entityId,
-            Details: JsonSerializer.Serialize(details, new JsonSerializerOptions { WriteIndented = true }),
-            IpAddress: "N/A",
-            CreatedAtUtc: DateTimeOffset.UtcNow);
-    }
 }

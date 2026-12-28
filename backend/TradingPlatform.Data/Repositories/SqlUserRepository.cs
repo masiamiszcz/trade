@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using TradingPlatform.Core.Enums;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Models;
 using TradingPlatform.Data.Context;
@@ -93,6 +94,42 @@ public sealed class SqlUserRepository : IUserRepository
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default)
         => _dbContext.SaveChangesAsync(cancellationToken);
+
+    public Task<int> UnblockExpiredUsersAsync(
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+        => _dbContext.Users
+            .Where(user => user.Status == UserStatus.Blocked
+                && user.BlockedUntilUtc.HasValue
+                && user.BlockedUntilUtc.Value <= now)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(user => user.Status, UserStatus.Active)
+                .SetProperty(user => user.BlockedUntilUtc, (DateTimeOffset?)null)
+                .SetProperty(user => user.BlockReason, (string?)null),
+                cancellationToken);
+
+    public async Task<bool> TryUpdateTwoFactorAsync(
+        Guid userId,
+        string expectedSecret,
+        string expectedBackupCodes,
+        string updatedSecret,
+        string updatedBackupCodes,
+        CancellationToken cancellationToken = default)
+    {
+        var updatedCount = await _dbContext.Users
+            .Where(user => user.Id == userId
+                && user.Status == UserStatus.Active
+                && user.TwoFactorEnabled
+                && user.TwoFactorSecret == expectedSecret
+                && (user.BackupCodes == expectedBackupCodes
+                    || (expectedBackupCodes == string.Empty && user.BackupCodes == null)))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(user => user.TwoFactorSecret, updatedSecret)
+                .SetProperty(user => user.BackupCodes, updatedBackupCodes),
+                cancellationToken);
+
+        return updatedCount == 1;
+    }
 
     /// <summary>
     /// Update user's last login timestamp

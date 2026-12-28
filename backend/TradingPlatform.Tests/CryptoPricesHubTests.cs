@@ -8,6 +8,12 @@ namespace TradingPlatform.Tests;
 public sealed class CryptoPricesHubTests
 {
     [Fact]
+    public void Hub_DoesNotExposeClientCallablePriceBroadcast()
+    {
+        Assert.Null(typeof(CryptoPricesHub).GetMethod("BroadcastPriceUpdate"));
+    }
+
+    [Fact]
     public async Task SubscribeToSymbols_NormalizesAndDeduplicatesSymbols()
     {
         var fixture = new HubFixture();

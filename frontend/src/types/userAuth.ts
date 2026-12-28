@@ -1,6 +1,6 @@
 /**
  * User Authentication Types
- * 2FA Registration Flow: 2-step mandatory verification
+ * Registration flow: email confirmation, then mandatory 2FA
  * 2FA Login Flow: Optional (if user enabled 2FA)
  */
 
@@ -8,7 +8,7 @@
 
 /**
  * User Registration Step 1: Provide username, email, password
- * Returns: temp token + QR code for 2FA setup
+ * Returns: a registration ID and confirmation-email status
  */
 export interface UserRegisterInitialRequest {
   username: string;
@@ -20,12 +20,20 @@ export interface UserRegisterInitialRequest {
 }
 
 /**
- * User Registration Step 2: Verify 2FA code
+ * User Registration Step 3: Verify 2FA code
  * Returns: final token, user created in database
  */
 export interface UserRegisterComplete2FARequest {
   sessionId: string;
   code: string;
+}
+
+export interface UserRegistrationVerifyEmailRequest {
+  token: string;
+}
+
+export interface UserRegistrationResendEmailRequest {
+  registrationId: string;
 }
 
 // ============ LOGIN REQUESTS ============
@@ -53,16 +61,16 @@ export interface UserVerifyLogin2FARequest {
 // ============ 2FA MANAGEMENT REQUESTS ============
 
 /**
- * User initiates 2FA setup
- * Returns: QR code + manual key + backup codes
+ * User begins replacing their active authenticator.
+ * Returns a QR code and manual key; new backup codes are only returned after confirmation.
  */
 export interface UserSetup2FAInitialRequest {
-  // Empty - uses authenticated user context
+  code: string;
 }
 
 /**
- * User confirms 2FA setup
- * Returns: success + backup codes confirmation
+ * User confirms the new authenticator.
+ * Returns success and the new backup codes.
  */
 export interface UserSetup2FAEnableRequest {
   sessionId: string;
@@ -76,24 +84,35 @@ export interface UserDisable2FARequest {
   code: string;
 }
 
+export interface UserRegenerateBackupCodesRequest {
+  code: string;
+}
+
 // ============ REGISTRATION RESPONSES ============
 
 /**
- * Response from UserRegisterInitialRequest
- * Step 1: User provides registration data
+ * Response after the registration form is accepted and a confirmation email is sent.
+ */
+export interface UserRegistrationEmailSentResponse {
+  registrationId: string;
+  expiresAtUtc: string;
+  message: string;
+}
+
+/**
+ * Response after email confirmation; the returned temporary token is limited to 2FA setup.
  */
 export interface UserRegistrationInitialResponse {
   token: string; // Temp token (5 min)
   sessionId: string;
   qrCodeDataUrl: string;
   manualKey: string; // Base32 encoded secret
-  backupCodes: string[];
   message: string;
 }
 
 /**
  * Response from UserRegisterComplete2FARequest
- * Step 2: User verified 2FA code, user created in database
+ * Step 3: User verified 2FA code, user created in database
  */
 export interface UserRegistrationCompleteResponse {
   token: string; // Final token (60 min)
@@ -139,7 +158,6 @@ export interface UserTwoFactorSetupResponse {
   qrCodeDataUrl: string;
   manualKey: string;
   sessionId: string;
-  backupCodes: string[];
   message: string;
 }
 
@@ -166,4 +184,10 @@ export interface UserTwoFactorDisableResponse {
 export interface UserTwoFactorStatusResponse {
   twoFactorEnabled: boolean;
   remainingBackupCodes?: number;
+}
+
+export interface UserBackupCodesRegenerateResponse {
+  backupCodes: string[];
+  success: boolean;
+  message: string;
 }

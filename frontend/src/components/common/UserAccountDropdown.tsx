@@ -18,6 +18,11 @@ export const UserAccountDropdown: React.FC<UserAccountDropdownProps> = ({ userNa
     navigate('/login');
   };
 
+  const handleSecurity = () => {
+    setIsOpen(false);
+    navigate('/dashboard/account#account-security');
+  };
+
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -48,6 +53,9 @@ export const UserAccountDropdown: React.FC<UserAccountDropdownProps> = ({ userNa
 
       {isOpen && (
         <div className="dropdown-menu">
+          <button className="dropdown-item" onClick={handleSecurity}>
+            Bezpieczeństwo
+          </button>
           <button className="dropdown-item" onClick={handleLogout}>
             Wyloguj
           </button>

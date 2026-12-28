@@ -7,7 +7,7 @@ namespace TradingPlatform.Data.UnitOfWork;
 /// <summary>
 /// Unit of Work implementation using DbContext transaction scope
 /// </summary>
-public sealed class UnitOfWork : IUnitOfWork
+public sealed class UnitOfWork : IUnitOfWork, ITransactionManager
 {
     private readonly TradingPlatformDbContext _dbContext;
     private IDbContextTransaction? _transaction;

@@ -28,6 +28,10 @@ public interface IApprovalService
     /// </summary>
     Task<AdminRequestDto> GetByIdAsync(Guid requestId, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<AdminRequestCommentDto>> GetCommentsAsync(
+        Guid requestId,
+        CancellationToken cancellationToken = default);
+
     // ===== APPROVAL/REJECTION OPERATIONS =====
 
     /// <summary>
@@ -41,7 +45,8 @@ public interface IApprovalService
         Guid requestId,
         Guid approvedByAdminId,
         IInstrumentService instrumentService,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? decisionComment = null);
 
     /// <summary>
     /// Reject a pending admin request without executing the action
@@ -50,14 +55,14 @@ public interface IApprovalService
     Task<AdminRequestDto> RejectAsync(
         Guid requestId,
         Guid rejectedByAdminId,
-        string? reason = null,
+        string reason,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Add a comment to an admin request
     /// Request remains in current status (Pending, Approved, etc.)
     /// </summary>
-    Task AddCommentAsync(
+    Task<AdminRequestCommentDto> AddCommentAsync(
         Guid requestId,
         Guid adminId,
         string commentText,

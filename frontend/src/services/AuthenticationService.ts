@@ -22,10 +22,19 @@ import type {
   AdminSetup2FARequest,
   AdminRegisterViaInviteRequest,
   AdminInviteRequest,
+  AdminRegenerateBackupCodesRequest,
+  AdminReplaceAuthenticatorRequest,
+  AdminReplaceAuthenticatorConfirmRequest,
+  AdminTwoFactorCompleteResponse,
+  AdminTwoFactorSetupResponse,
+  AdminTwoFactorStatusResponse,
+  AdminInvitationResponse,
+  AdminRegistrationResponse,
 } from '../types/adminAuth';
 import type {
   UserRegisterInitialRequest,
   UserRegisterComplete2FARequest,
+  UserRegistrationEmailSentResponse,
   UserLoginInitialRequest,
   UserVerifyLogin2FARequest,
   UserRegistrationInitialResponse,
@@ -34,11 +43,11 @@ import type {
   UserAuthCompleteResponse,
   UserSetup2FAInitialRequest,
   UserSetup2FAEnableRequest,
-  UserDisable2FARequest,
   UserTwoFactorSetupResponse,
   UserTwoFactorEnableResponse,
-  UserTwoFactorDisableResponse,
   UserTwoFactorStatusResponse,
+  UserBackupCodesRegenerateResponse,
+  UserRegenerateBackupCodesRequest,
 } from '../types/userAuth';
 
 /**
@@ -337,9 +346,9 @@ export class AuthenticationService {
    * 
    * NOTE: Temp token is automatically injected by HttpClient
    */
-  async adminGenerateSetup2FA(): Promise<any> {
+  async adminGenerateSetup2FA(): Promise<AdminTwoFactorSetupResponse> {
     try {
-      return await httpClient.fetch<any>({
+      return await httpClient.fetch<AdminTwoFactorSetupResponse>({
         url: API_CONFIG.endpoints.adminAuth.setup2faGenerate,
         method: 'GET',
         headers: {
@@ -358,9 +367,9 @@ export class AuthenticationService {
    * 
    * NOTE: Temp token is automatically injected by HttpClient
    */
-  async adminEnableSetup2FA(request: AdminSetup2FARequest): Promise<any> {
+  async adminEnableSetup2FA(request: AdminSetup2FARequest): Promise<AdminTwoFactorCompleteResponse> {
     try {
-      return await httpClient.fetch<any>({
+      return await httpClient.fetch<AdminTwoFactorCompleteResponse>({
         url: API_CONFIG.endpoints.adminAuth.setup2faEnable,
         method: 'POST',
         headers: {
@@ -397,30 +406,70 @@ export class AuthenticationService {
    * Admin regenerate backup codes
    * POST /auth/admin/backup-codes/regenerate
    */
-  // async adminRegenerateBackupCodes(request: any, token: string): Promise<any> {
-  //   try {
-  //     return await httpClient.fetch<any>({
-  //       url: API_CONFIG.endpoints.adminAuth.backupCodesRegenerate,
-  //       method: 'POST',
-  //       headers: {
-  //         'Content-Type': 'application/json',
-  //         ...(token && { 'Authorization': `Bearer ${token}` }),
-  //       },
-  //       body: JSON.stringify(request),
-  //     });
-  //   } catch (error) {
-  //     throw this.handleError(error);
-  //   }
-  // }
+  async adminRegenerateBackupCodes(
+    request: AdminRegenerateBackupCodesRequest
+  ): Promise<AdminTwoFactorCompleteResponse> {
+    try {
+      return await httpClient.fetch<AdminTwoFactorCompleteResponse>({
+        url: API_CONFIG.endpoints.adminAuth.backup2faRegenerate,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  async adminGetTwoFactorStatus(): Promise<AdminTwoFactorStatusResponse> {
+    try {
+      return await httpClient.fetch<AdminTwoFactorStatusResponse>({
+        url: API_CONFIG.endpoints.adminAuth.twoFactorStatus,
+        method: 'GET',
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  async adminBeginAuthenticatorReplacement(
+    request: AdminReplaceAuthenticatorRequest
+  ): Promise<AdminTwoFactorSetupResponse> {
+    try {
+      return await httpClient.fetch<AdminTwoFactorSetupResponse>({
+        url: API_CONFIG.endpoints.adminAuth.authenticatorReplacement,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  async adminConfirmAuthenticatorReplacement(
+    request: AdminReplaceAuthenticatorConfirmRequest
+  ): Promise<AdminTwoFactorCompleteResponse> {
+    try {
+      return await httpClient.fetch<AdminTwoFactorCompleteResponse>({
+        url: API_CONFIG.endpoints.adminAuth.authenticatorReplacementConfirm,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
 
   /**
    * Admin register via invitation
    */
   async adminRegisterViaInvite(
     request: AdminRegisterViaInviteRequest
-  ): Promise<{ token: string }> {
+  ): Promise<AdminRegistrationResponse> {
     try {
-      const response = await httpClient.fetch<{ token: string }>({
+      const response = await httpClient.fetch<AdminRegistrationResponse>({
         url: API_CONFIG.endpoints.adminAuth.register,
         method: 'POST',
         headers: {
@@ -430,10 +479,11 @@ export class AuthenticationService {
       });
 
       if (response.token) {
-        // Store as FINAL token
         this.setAdminSession({
           token: response.token,
-          isTempToken: false,
+          sessionId: response.sessionId,
+          isTempToken: true,
+          requiresTwoFactor: response.requiresTwoFactorSetup,
         });
       }
 
@@ -448,11 +498,11 @@ export class AuthenticationService {
    */
   async adminSendInvitation(
     request: AdminInviteRequest
-  ): Promise<{ invitationCode: string }> {
+  ): Promise<AdminInvitationResponse> {
     try {
       // Admin session is managed automatically by httpClient
       // No need to manually add Authorization header
-      return await httpClient.fetch<{ invitationCode: string }>({
+      return await httpClient.fetch<AdminInvitationResponse>({
         url: API_CONFIG.endpoints.adminAuth.invite,
         method: 'POST',
         headers: {
@@ -469,9 +519,9 @@ export class AuthenticationService {
    * Admin invite (alias for adminSendInvitation)
    * Used by old AdminAuthService interface
    */
-  async adminInvite(request: AdminInviteRequest, token: string): Promise<any> {
+  async adminInvite(request: AdminInviteRequest): Promise<AdminInvitationResponse> {
     try {
-      return await httpClient.fetch<any>({
+      return await httpClient.fetch<AdminInvitationResponse>({
         url: API_CONFIG.endpoints.adminAuth.invite,
         method: 'POST',
         headers: {
@@ -487,17 +537,15 @@ export class AuthenticationService {
   // ============ USER 2FA METHODS ============
 
   /**
-   * User Registration Step 1: Provide registration data, get temp token + QR code for 2FA
-   * 
-   * Returns: temp token (valid for ~5 minutes) + QR code
+   * User Registration Step 1: Validate registration data and send a confirmation email.
    */
-  async userRegisterInitial(request: UserRegisterInitialRequest): Promise<UserRegistrationInitialResponse> {
+  async userRegisterInitial(request: UserRegisterInitialRequest): Promise<UserRegistrationEmailSentResponse> {
     try {
       // Clear any stale user tokens before starting a fresh registration flow
       // This prevents old final or temp tokens from interfering with 2FA verification.
       this.clearUserTokens();
 
-      const response = await httpClient.fetch<UserRegistrationInitialResponse>({
+      return await httpClient.fetch<UserRegistrationEmailSentResponse>({
         url: API_CONFIG.endpoints.auth.register,
         method: 'POST',
         headers: {
@@ -506,12 +554,22 @@ export class AuthenticationService {
         body: JSON.stringify(request),
       });
 
-      // CRITICAL: If token is returned, ALWAYS store it as temp token
-      // DO NOT condition on sessionId - token must be preserved
-      if (response.token) {
-        const sessionId = response.sessionId || '';
-        this.setUserTempToken(response.token, sessionId);
-        console.log('[AuthService] 🔐 User TEMP token stored (registration, 2FA pending)');
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  async userConfirmRegistrationEmail(token: string): Promise<UserRegistrationInitialResponse> {
+    try {
+      const response = await httpClient.fetch<UserRegistrationInitialResponse>({
+        url: API_CONFIG.endpoints.auth.registerVerifyEmail,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+
+      if (response.token && response.sessionId) {
+        this.setUserTempToken(response.token, response.sessionId);
       }
 
       return response;
@@ -520,12 +578,28 @@ export class AuthenticationService {
     }
   }
 
+  async userResendRegistrationConfirmation(
+    registrationId: string
+  ): Promise<UserRegistrationEmailSentResponse> {
+    try {
+      return await httpClient.fetch<UserRegistrationEmailSentResponse>({
+        url: API_CONFIG.endpoints.auth.registerResendEmail,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registrationId }),
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
   /**
-   * User Registration Step 2: Verify 2FA code, create account, get FINAL token
+   * User Registration Step 3: Verify 2FA code, create account, get FINAL token
    * 
    * ⚠️ CRITICAL FLOW:
-   * Step 1: userRegisterInitial() returns TEMP token (stored separately)
-   * Step 2: userRegisterComplete2FA() exchanges TEMP token for FINAL token
+   * Step 1: userRegisterInitial() sends the email confirmation link
+   * Step 2: userConfirmRegistrationEmail() returns a TEMP token for 2FA setup
+   * Step 3: userRegisterComplete2FA() exchanges the TEMP token for the FINAL token
    * 
    * @param request - Contains sessionId and 2FA code
    * 
@@ -639,7 +713,7 @@ export class AuthenticationService {
   }
 
   /**
-   * User-initiated 2FA setup (optional, after login)
+   * Begin replacing the user's active authenticator.
    * 
    * NOTE: HttpClient automatically injects appropriate token
    * (final token for authenticated users)
@@ -647,7 +721,7 @@ export class AuthenticationService {
   async userSetup2FAInitial(request: UserSetup2FAInitialRequest): Promise<UserTwoFactorSetupResponse> {
     try {
       return await httpClient.fetch<UserTwoFactorSetupResponse>({
-        url: '/user/2fa-setup',
+        url: API_CONFIG.endpoints.auth.twoFactorSetup,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -660,7 +734,7 @@ export class AuthenticationService {
   }
 
   /**
-   * User confirms 2FA setup
+   * Confirm the replacement authenticator and rotate backup codes.
    * 
    * NOTE: HttpClient automatically injects appropriate token
    * (final token for authenticated users)
@@ -668,7 +742,7 @@ export class AuthenticationService {
   async userSetup2FAEnable(request: UserSetup2FAEnableRequest): Promise<UserTwoFactorEnableResponse> {
     try {
       return await httpClient.fetch<UserTwoFactorEnableResponse>({
-        url: '/user/2fa-enable',
+        url: API_CONFIG.endpoints.auth.twoFactorEnable,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -699,20 +773,31 @@ export class AuthenticationService {
   //   }
   // }
 
-  // /**
-  //  * Check user's 2FA status
-  //  */
-  // async userGet2FAStatus(): Promise<UserTwoFactorStatusResponse> {
-  //   try {
-  //     const token = this.getUserToken();
-  //     return await httpClient.fetch<UserTwoFactorStatusResponse>({
-  //       url: '/user/2fa-status',
-  //       method: 'GET',
-  //     });
-  //   } catch (error) {
-  //     throw this.handleError(error);
-  //   }
-  // }
+  async userGet2FAStatus(): Promise<UserTwoFactorStatusResponse> {
+    try {
+      return await httpClient.fetch<UserTwoFactorStatusResponse>({
+        url: API_CONFIG.endpoints.auth.twoFactorStatus,
+        method: 'GET',
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  async userRegenerateBackupCodes(
+    request: UserRegenerateBackupCodesRequest
+  ): Promise<UserBackupCodesRegenerateResponse> {
+    try {
+      return await httpClient.fetch<UserBackupCodesRegenerateResponse>({
+        url: API_CONFIG.endpoints.auth.backupCodesRegenerate,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
 
   /**
    * Handle and normalize errors
@@ -753,7 +838,13 @@ export const authService = new AuthenticationService();
 
 // Initialize response interceptor to handle 401 (unauthorized)
 httpClient.addResponseInterceptor((response) => {
-  if (response.status === 401) {
+  const isAdmin2FAVerification =
+    new URL(response.url, window.location.origin).pathname.endsWith(
+      API_CONFIG.endpoints.adminAuth.verify2fa
+    );
+
+  // An invalid 2FA code is an expected 401; keep the temporary session for retries.
+  if (response.status === 401 && !isAdmin2FAVerification) {
     // Clear tokens on unauthorized
     authService.clearAllTokens();
     

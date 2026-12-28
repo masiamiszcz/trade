@@ -479,10 +479,45 @@
   opacity: 0.7;
 }
 
+.request-comment {
+  padding: 10px 12px;
+  border: 1px solid rgba(164, 181, 214, 0.16);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.request-comment-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  color: #e2e8f0;
+  font-size: 12px;
+}
+
+.request-comment-header span {
+  color: #a4b5d6;
+  text-align: right;
+}
+
+.request-comment-text {
+  margin-top: 6px;
+  color: #cbd5e1;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 768px) {
   .modal-content {
     width: 95%;
     max-height: 90vh;
+  }
+
+  .request-comment-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
   }
 
   .actions-section {

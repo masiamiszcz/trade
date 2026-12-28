@@ -9,6 +9,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
 using TradingPlatform.Core.Dtos;
+using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Core.Models;
 using TradingPlatform.Data.Services;
 
@@ -25,15 +26,18 @@ namespace TradingPlatform.Api.Controllers;
 public sealed class AdminAuthController : ControllerBase
 {
     private readonly IAdminAuthService _authService;
+    private readonly IRedisSessionService _redisSessionService;
     private readonly ILogger<AdminAuthController> _logger;
     private readonly JwtSettings _jwtSettings;
 
     public AdminAuthController(
         IAdminAuthService authService, 
+        IRedisSessionService redisSessionService,
         ILogger<AdminAuthController> logger,
         IOptions<JwtSettings> jwtSettings)
     {
         _authService = authService ?? throw new ArgumentNullException(nameof(authService));
+        _redisSessionService = redisSessionService ?? throw new ArgumentNullException(nameof(redisSessionService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _jwtSettings = jwtSettings?.Value ?? throw new ArgumentNullException(nameof(jwtSettings));
     }
@@ -406,12 +410,25 @@ public sealed class AdminAuthController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> AdminLogout(CancellationToken cancellationToken = default)
     {
+        if (User.HasClaim("requires_2fa", "true") || User.HasClaim(claim => claim.Type == "registration_step"))
+            return Unauthorized(new AdminAuthErrorResponse(401, "Complete authentication before logging out", "INCOMPLETE_AUTHENTICATION"));
+
         var adminIdClaim = User.FindFirst("sub")?.Value
             ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? User.FindFirst("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")?.Value;
 
         if (!Guid.TryParse(adminIdClaim, out var adminId))
             return Unauthorized(new AdminAuthErrorResponse(401, "Invalid admin token", "INVALID_TOKEN"));
+
+        var tokenId = User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+        var expiration = User.FindFirst(JwtRegisteredClaimNames.Exp)?.Value;
+        if (!Guid.TryParse(tokenId, out _) || !long.TryParse(expiration, out var expiresAt))
+            return Unauthorized(new AdminAuthErrorResponse(401, "Invalid admin token", "INVALID_TOKEN"));
+
+        await _redisSessionService.RevokeTokenAsync(
+            tokenId!,
+            DateTimeOffset.FromUnixTimeSeconds(expiresAt),
+            cancellationToken);
 
         var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
         var userAgent = Request.Headers["User-Agent"].ToString();
@@ -698,10 +715,103 @@ public sealed class AdminAuthController : ControllerBase
                 Success: true,
                 Message: "Backup codes have been regenerated. Save these codes somewhere safe!"));
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new AdminAuthErrorResponse(401, ex.Message, "INVALID_2FA_CODE"));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new AdminAuthErrorResponse(400, ex.Message, "INVALID_REQUEST"));
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Backup codes regenerate error");
             return StatusCode(500, new AdminAuthErrorResponse(500, "Regeneration failed", "INTERNAL_ERROR"));
+        }
+    }
+
+    [HttpGet("admin/2fa-status")]
+    [Authorize(Roles = "Admin")]
+    public async Task<ActionResult<AdminTwoFactorStatusResponse>> GetTwoFactorStatus(
+        CancellationToken cancellationToken = default)
+    {
+        if (User.HasClaim("requires_2fa", "true") || User.HasClaim(claim => claim.Type == "registration_step"))
+            return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var adminId))
+            return Unauthorized();
+
+        var response = await _authService.GetTwoFactorStatusAsync(adminId, cancellationToken);
+        return Ok(response);
+    }
+
+    [HttpPost("admin/authenticator-replacement")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<AdminTwoFactorSetupResponse>> BeginAuthenticatorReplacement(
+        [FromBody] AdminReplaceAuthenticatorRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (User.HasClaim("requires_2fa", "true") || User.HasClaim(claim => claim.Type == "registration_step"))
+            return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var adminId))
+            return Unauthorized();
+
+        try
+        {
+            var response = await _authService.BeginAuthenticatorReplacementAsync(
+                adminId,
+                request.Code,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                Request.Headers["User-Agent"].ToString(),
+                cancellationToken);
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new AdminAuthErrorResponse(401, ex.Message, "INVALID_2FA_CODE"));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new AdminAuthErrorResponse(400, ex.Message, "INVALID_REQUEST"));
+        }
+    }
+
+    [HttpPost("admin/authenticator-replacement/confirm")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<AdminTwoFactorCompleteResponse>> ConfirmAuthenticatorReplacement(
+        [FromBody] AdminReplaceAuthenticatorConfirmRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (User.HasClaim("requires_2fa", "true") || User.HasClaim(claim => claim.Type == "registration_step"))
+            return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var adminId))
+            return Unauthorized();
+
+        try
+        {
+            var response = await _authService.ConfirmAuthenticatorReplacementAsync(
+                adminId,
+                request.SessionId,
+                request.Code,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                Request.Headers["User-Agent"].ToString(),
+                cancellationToken);
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new AdminAuthErrorResponse(401, ex.Message, "INVALID_2FA_CODE"));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new AdminAuthErrorResponse(400, ex.Message, "INVALID_REQUEST"));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new AdminAuthErrorResponse(409, ex.Message, "SETUP_CONFLICT"));
         }
     }
 
@@ -758,7 +868,7 @@ public sealed class AdminAuthController : ControllerBase
     /// </summary>
     [HttpPost("admin/register")]
     [AllowAnonymous]
-    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<AdminRegistrationResponse>> RegisterAdminViaInvitation(
         [FromBody] AdminRegisterViaInviteRequest request,
@@ -819,7 +929,7 @@ public sealed class AdminAuthController : ControllerBase
     /// </summary>
     [HttpPost("admin/bootstrap")]
     [AllowAnonymous]
-    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<AdminRegistrationResponse>> BootstrapSuperAdmin(
@@ -866,8 +976,8 @@ public sealed class AdminAuthController : ControllerBase
     /// Super Admin invites new admin
     /// POST /api/auth/admin/invite
     /// 
-    /// Super Admin creates invitation token for new admin.
-    /// Token is sent via email (email service to be implemented).
+    /// Super Admin creates an invitation token for a new admin.
+    /// Set resendExisting to replace an active invitation after SMTP accepts the new email.
     /// New admin uses token with /admin/register?token=XYZ endpoint.
     /// 
     /// Authorization: JWT token with Admin role
@@ -877,20 +987,21 @@ public sealed class AdminAuthController : ControllerBase
     ///   "email": "newadmin@company.com",
     ///   "firstName": "John",
     ///   "lastName": "Doe",
-    ///   "permissions": ["ManageInstruments", "ViewAuditLogs"]
+    ///   "permissions": ["ManageInstruments", "ViewAuditLogs"],
+    ///   "resendExisting": false
     /// }
     /// 
-    /// Response (201):
+    /// Response (200):
     /// {
-    ///   "token": "32-char invitation token",
     ///   "email": "newadmin@company.com",
     ///   "expiresAt": "2026-04-21T10:00:00Z",
-    ///   "invitationUrl": "https://app.com/admin/register?token=ABC123..."
+    ///   "message": "Wiadomość z zaproszeniem została przekazana do serwera pocztowego."
     /// }
     /// </summary>
     [HttpPost("admin/invite")]
     [Authorize(Roles = "Admin")]
     [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<AdminInvitationResponse>> InviteAdmin(
@@ -918,14 +1029,19 @@ public sealed class AdminAuthController : ControllerBase
                 request.Permissions,
                 ipAddress,
                 userAgent,
-                cancellationToken);
+                cancellationToken,
+                request.ResendExisting);
 
-            _logger.LogInformation("Admin invited: {Email}", request.Email);
+            _logger.LogInformation("Admin invitation email sent by {AdminId}", superAdminId);
 
-            // TODO: Send email with invitation link
-            // await _emailService.SendAdminInvitationEmailAsync(response.Email, response.InvitationUrl);
-
-            return CreatedAtAction(nameof(InviteAdmin), response);
+            return Ok(response);
+        }
+        catch (ActiveAdminInvitationException)
+        {
+            return Conflict(new AdminAuthErrorResponse(
+                409,
+                "Dla tego adresu istnieje już aktywne zaproszenie.",
+                "ACTIVE_INVITATION_EXISTS"));
         }
         catch (UnauthorizedAccessException ex)
         {

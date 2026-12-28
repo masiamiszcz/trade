@@ -16,6 +16,14 @@ public interface IAdminRequestRepository
     /// </summary>
     Task<AdminRequest?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<AdminRequestComment>> GetCommentsAsync(
+        Guid requestId,
+        CancellationToken cancellationToken = default);
+
+    Task AddCommentAsync(
+        AdminRequestComment comment,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Get all pending admin requests (awaiting approval)
     /// </summary>
