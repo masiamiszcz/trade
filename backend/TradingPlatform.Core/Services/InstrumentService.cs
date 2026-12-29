@@ -17,6 +17,7 @@ public sealed class InstrumentService : IInstrumentService
     private readonly IApprovalService _approvalService;
     private readonly IAuditService _auditService;
     private readonly ITransactionManager _transactionManager;
+    private readonly ICfdInstrumentSpecificationRepository? _cfdSpecificationRepository;
     private readonly IMapper _mapper;
     private readonly ILogger<InstrumentService> _logger;
 
@@ -27,13 +28,15 @@ public sealed class InstrumentService : IInstrumentService
         IAuditService auditService,
         ITransactionManager transactionManager,
         IMapper mapper,
-        ILogger<InstrumentService> logger)
+        ILogger<InstrumentService> logger,
+        ICfdInstrumentSpecificationRepository? cfdSpecificationRepository = null)
     {
         _instrumentRepository = instrumentRepository;
         _adminRequestRepository = adminRequestRepository;
         _approvalService = approvalService;
         _auditService = auditService;
         _transactionManager = transactionManager;
+        _cfdSpecificationRepository = cfdSpecificationRepository;
         _mapper = mapper;
         _logger = logger;
     }
@@ -44,7 +47,7 @@ public sealed class InstrumentService : IInstrumentService
         if (instrument is null)
             throw new InvalidOperationException($"Instrument with ID {id} not found.");
 
-        return _mapper.Map<InstrumentDto>(instrument);
+        return await MapInstrumentDtoAsync(instrument, cancellationToken);
     }
 
     public async Task<InstrumentDto> GetBySymbolAsync(string symbol, CancellationToken cancellationToken = default)
@@ -53,7 +56,7 @@ public sealed class InstrumentService : IInstrumentService
         if (instrument is null)
             throw new InvalidOperationException($"Instrument with symbol {symbol} not found.");
 
-        return _mapper.Map<InstrumentDto>(instrument);
+        return await MapInstrumentDtoAsync(instrument, cancellationToken);
     }
 
     public async Task<InstrumentDto> GetBySymbolAsync(
@@ -65,7 +68,7 @@ public sealed class InstrumentService : IInstrumentService
         if (instrument is null)
             throw new InvalidOperationException($"Instrument with symbol {symbol} and type {type} not found.");
 
-        return _mapper.Map<InstrumentDto>(instrument);
+        return await MapInstrumentDtoAsync(instrument, cancellationToken);
     }
 
     public async Task<IEnumerable<InstrumentDto>> GetAllAsync(int page = 1, int pageSize = 50, CancellationToken cancellationToken = default)
@@ -80,7 +83,8 @@ public sealed class InstrumentService : IInstrumentService
             .Skip((page - 1) * pageSize)
             .Take(pageSize);
 
-        return _mapper.Map<IEnumerable<InstrumentDto>>(paginated);
+        return await Task.WhenAll(paginated.Select(instrument =>
+            MapInstrumentDtoAsync(instrument, cancellationToken)));
     }
 
     public async Task<IEnumerable<InstrumentDto>> GetAllActiveAsync(CancellationToken cancellationToken = default)
@@ -90,7 +94,8 @@ public sealed class InstrumentService : IInstrumentService
         var filtered = instruments
             .Where(x => x.Status == InstrumentStatus.Approved && !x.IsBlocked);
         
-        return _mapper.Map<IEnumerable<InstrumentDto>>(filtered);
+        return await Task.WhenAll(filtered.Select(instrument =>
+            MapInstrumentDtoAsync(instrument, cancellationToken)));
     }
 
     public async Task<InstrumentDto> RequestCreateAsync(CreateInstrumentRequest request, Guid adminId, CancellationToken cancellationToken = default)
@@ -109,6 +114,8 @@ public sealed class InstrumentService : IInstrumentService
         if (!Enum.TryParse<AccountPillar>(request.Pillar, true, out var pillar))
             throw new ArgumentException($"Invalid pillar: {request.Pillar}");
 
+        ValidateCfdSpecification(instrumentType, request.CfdSpecification);
+
         // Prepare payload
         var payloadJson = JsonSerializer.Serialize(new
         {
@@ -118,7 +125,16 @@ public sealed class InstrumentService : IInstrumentService
             type = instrumentType.ToString(),
             pillar = pillar.ToString(),
             baseCurrency = request.BaseCurrency.ToUpper(),
-            quoteCurrency = request.QuoteCurrency.ToUpper()
+            quoteCurrency = request.QuoteCurrency.ToUpper(),
+            cfdSpecification = request.CfdSpecification is null
+                ? null
+                : new
+                {
+                    contractSize = request.CfdSpecification.ContractSize,
+                    minimumLeverage = request.CfdSpecification.MinimumLeverage,
+                    maximumLeverage = request.CfdSpecification.MaximumLeverage,
+                    isTradingEnabled = request.CfdSpecification.IsTradingEnabled
+                }
         });
 
         // Generate readable reason with creation details
@@ -237,6 +253,9 @@ public sealed class InstrumentService : IInstrumentService
         if (instrument is null)
             throw new InvalidOperationException($"Instrument with ID {id} not found.");
 
+        if (request.CfdSpecification is not null)
+            ValidateCfdSpecification(instrument.Type, request.CfdSpecification);
+
         // Prepare payload
         var payloadJson = JsonSerializer.Serialize(new
         {
@@ -244,7 +263,16 @@ public sealed class InstrumentService : IInstrumentService
             name = request.Name,
             description = request.Description,
             baseCurrency = string.IsNullOrWhiteSpace(request.BaseCurrency) ? null : request.BaseCurrency.ToUpper(),
-            quoteCurrency = string.IsNullOrWhiteSpace(request.QuoteCurrency) ? null : request.QuoteCurrency.ToUpper()
+            quoteCurrency = string.IsNullOrWhiteSpace(request.QuoteCurrency) ? null : request.QuoteCurrency.ToUpper(),
+            cfdSpecification = request.CfdSpecification is null
+                ? null
+                : new
+                {
+                    contractSize = request.CfdSpecification.ContractSize,
+                    minimumLeverage = request.CfdSpecification.MinimumLeverage,
+                    maximumLeverage = request.CfdSpecification.MaximumLeverage,
+                    isTradingEnabled = request.CfdSpecification.IsTradingEnabled
+                }
         });
 
         // Generate readable reason with full payload details
@@ -569,10 +597,36 @@ public sealed class InstrumentService : IInstrumentService
             };
 
             await _instrumentRepository.UpdateAsync(updated, cancellationToken);
+            CfdInstrumentSpecificationDto? cfdDto = null;
+            if (instrument.Type == InstrumentType.Cfd &&
+                TryReadCfdSpecification(payload, out var cfdSpecification))
+            {
+                if (_cfdSpecificationRepository is null)
+                    throw new InvalidOperationException("CFD specification repository is not configured.");
+
+                var existingSpecification = await _cfdSpecificationRepository
+                    .GetByInstrumentIdAsync(id, cancellationToken);
+                var specification = new CfdInstrumentSpecification(
+                    id,
+                    cfdSpecification.ContractSize,
+                    cfdSpecification.MinimumLeverage,
+                    cfdSpecification.MaximumLeverage,
+                    cfdSpecification.IsTradingEnabled);
+                if (existingSpecification is null)
+                    await _cfdSpecificationRepository.AddAsync(specification, cancellationToken);
+                else
+                    await _cfdSpecificationRepository.UpdateAsync(specification, cancellationToken);
+                cfdDto = new CfdInstrumentSpecificationDto(
+                    specification.ContractSize,
+                    specification.MinimumLeverage,
+                    specification.MaximumLeverage,
+                    specification.IsTradingEnabled);
+            }
             await _instrumentRepository.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation("Executed approved update for instrument {InstrumentId}", id);
-            return _mapper.Map<InstrumentDto>(updated);
+            var result = _mapper.Map<InstrumentDto>(updated);
+            return cfdDto is null ? result : result with { CfdSpecification = cfdDto };
         }
         catch (Exception ex)
         {
@@ -688,10 +742,34 @@ public sealed class InstrumentService : IInstrumentService
             );
 
             await _instrumentRepository.AddAsync(newInstrument, cancellationToken);
+            CfdInstrumentSpecificationDto? cfdDto = null;
+            if (instrumentType == InstrumentType.Cfd)
+            {
+                if (!TryReadCfdSpecification(payload, out var cfdSpecification))
+                    throw new InvalidOperationException("CFD instruments require trading specification.");
+                if (_cfdSpecificationRepository is null)
+                    throw new InvalidOperationException("CFD specification repository is not configured.");
+
+                ValidateCfdSpecification(instrumentType, cfdSpecification);
+                await _cfdSpecificationRepository.AddAsync(
+                    new CfdInstrumentSpecification(
+                        id,
+                        cfdSpecification.ContractSize,
+                        cfdSpecification.MinimumLeverage,
+                        cfdSpecification.MaximumLeverage,
+                        cfdSpecification.IsTradingEnabled),
+                    cancellationToken);
+                cfdDto = new CfdInstrumentSpecificationDto(
+                    cfdSpecification.ContractSize,
+                    cfdSpecification.MinimumLeverage,
+                    cfdSpecification.MaximumLeverage,
+                    cfdSpecification.IsTradingEnabled);
+            }
             await _instrumentRepository.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation("Executed approved create for instrument {InstrumentId} with symbol {Symbol}", id, symbol);
-            return _mapper.Map<InstrumentDto>(newInstrument);
+            var result = _mapper.Map<InstrumentDto>(newInstrument);
+            return cfdDto is null ? result : result with { CfdSpecification = cfdDto };
         }
         catch (Exception ex)
         {
@@ -787,6 +865,79 @@ public sealed class InstrumentService : IInstrumentService
     {
         if (approverAdminId == creatorAdminId)
             throw new InvalidOperationException(message);
+    }
+
+    private static void ValidateCfdSpecification(
+        InstrumentType instrumentType,
+        CfdInstrumentSpecificationRequest? specification)
+    {
+        if (instrumentType != InstrumentType.Cfd)
+            return;
+        if (specification is null)
+            throw new ArgumentException("CFD instruments require trading specification.");
+        if (specification.ContractSize <= 0)
+            throw new ArgumentException("CFD contract size must be greater than zero.");
+        if (specification.MinimumLeverage < 1)
+            throw new ArgumentException("CFD minimum leverage must be at least 1.");
+        if (specification.MaximumLeverage < specification.MinimumLeverage)
+            throw new ArgumentException("CFD maximum leverage must not be lower than minimum leverage.");
+    }
+
+    private static bool TryReadCfdSpecification(
+        JsonElement payload,
+        out CfdInstrumentSpecificationRequest specification)
+    {
+        specification = null!;
+        if (!payload.TryGetProperty("cfdSpecification", out var property) ||
+            property.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (!property.TryGetProperty("contractSize", out var contractSize) ||
+            !property.TryGetProperty("minimumLeverage", out var minimumLeverage) ||
+            !property.TryGetProperty("maximumLeverage", out var maximumLeverage))
+            return false;
+
+        if (!contractSize.TryGetDecimal(out var contractSizeValue) ||
+            !minimumLeverage.TryGetDecimal(out var minimumLeverageValue) ||
+            !maximumLeverage.TryGetDecimal(out var maximumLeverageValue))
+            return false;
+
+        var enabled = true;
+        if (property.TryGetProperty("isTradingEnabled", out var enabledProperty))
+        {
+            if (enabledProperty.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return false;
+            enabled = enabledProperty.GetBoolean();
+        }
+
+        specification = new CfdInstrumentSpecificationRequest(
+            contractSizeValue,
+            minimumLeverageValue,
+            maximumLeverageValue,
+            enabled);
+        return true;
+    }
+
+    private async Task<InstrumentDto> MapInstrumentDtoAsync(
+        Instrument instrument,
+        CancellationToken cancellationToken)
+    {
+        var dto = _mapper.Map<InstrumentDto>(instrument);
+        if (instrument.Type != InstrumentType.Cfd || _cfdSpecificationRepository is null)
+            return dto;
+
+        var specification = await _cfdSpecificationRepository
+            .GetByInstrumentIdAsync(instrument.Id, cancellationToken);
+        return specification is null
+            ? dto
+            : dto with
+            {
+                CfdSpecification = new CfdInstrumentSpecificationDto(
+                    specification.ContractSize,
+                    specification.MinimumLeverage,
+                    specification.MaximumLeverage,
+                    specification.IsTradingEnabled)
+            };
     }
 
     /// <summary>

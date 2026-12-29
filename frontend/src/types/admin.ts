@@ -53,6 +53,14 @@ export interface Instrument {
   createdAtUtc: string;        // ISO datetime
   modifiedBy?: string;         // admin ID who last modified
   modifiedAtUtc?: string;      // ISO datetime (null if never modified)
+  cfdSpecification?: CfdInstrumentSpecification | null;
+}
+
+export interface CfdInstrumentSpecification {
+  contractSize: number;
+  minimumLeverage: number;
+  maximumLeverage: number;
+  isTradingEnabled: boolean;
 }
 
 // === CREATE/UPDATE DTOs ===
@@ -64,6 +72,7 @@ export interface CreateInstrumentRequest {
   pillar: string;              // send as string, backend parses enum
   baseCurrency: string;        // required
   quoteCurrency: string;       // required
+  cfdSpecification?: CfdInstrumentSpecification;
 }
 
 export interface UpdateInstrumentRequest {
@@ -71,6 +80,7 @@ export interface UpdateInstrumentRequest {
   description?: string;        // optional field
   baseCurrency?: string;       // optional field
   quoteCurrency?: string;      // optional field
+  cfdSpecification?: CfdInstrumentSpecification;
 }
 
 export interface RejectInstrumentRequest {

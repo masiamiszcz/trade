@@ -20,7 +20,14 @@ public sealed record InstrumentDto(
     DateTimeOffset CreatedAtUtc,
     Guid? ModifiedBy = null,
     DateTimeOffset? ModifiedAtUtc = null,
-    uint RowVersion = 0);
+    uint RowVersion = 0,
+    CfdInstrumentSpecificationDto? CfdSpecification = null);
+
+public sealed record CfdInstrumentSpecificationDto(
+    decimal ContractSize,
+    decimal MinimumLeverage,
+    decimal MaximumLeverage,
+    bool IsTradingEnabled);
 
 /// <summary>
 /// Create Request - Minimal input dla nowego instrumentu
@@ -32,7 +39,14 @@ public sealed record CreateInstrumentRequest(
     string Type,
     string Pillar,
     string BaseCurrency,
-    string QuoteCurrency);
+    string QuoteCurrency,
+    CfdInstrumentSpecificationRequest? CfdSpecification = null);
+
+public sealed record CfdInstrumentSpecificationRequest(
+    decimal ContractSize,
+    decimal MinimumLeverage,
+    decimal MaximumLeverage,
+    bool IsTradingEnabled = true);
 
 /// <summary>
 /// Update Request - Edycja istniejącego instrumentu
@@ -42,7 +56,8 @@ public sealed record UpdateInstrumentRequest(
     string? Symbol = null,
     string? Description = null,
     string? BaseCurrency = null,
-    string? QuoteCurrency = null);
+    string? QuoteCurrency = null,
+    CfdInstrumentSpecificationRequest? CfdSpecification = null);
 
 /// <summary>
 /// Reject Request - Odrzucenie instrumentu w oczekiwaniu na zatwierdzenie

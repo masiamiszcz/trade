@@ -120,17 +120,6 @@ namespace TradingPlatform.Data.Services
                     return Result<CryptoTransactionDto>.Failure("AccountNotFound", "Account not found");
                 }
 
-                var amountInAccountCurrency = decimal.Round(
-                    await _exchangeService.ConvertCurrencyAsync("USD", account.Currency, totalValue),
-                    2,
-                    MidpointRounding.AwayFromZero);
-                if (account.AvailableBalance < amountInAccountCurrency)
-                {
-                    await _unitOfWork.RollbackAsync(cancellationToken);
-                    await LogFailureForAccountAsync(account.UserId, "CryptoPurchaseFailed", "INSUFFICIENT_FUNDS", txId, CancellationToken.None);
-                    return Result<CryptoTransactionDto>.Failure("InsufficientFunds", "Not enough available balance");
-                }
-
                 var instrument = await _unitOfWork.Instruments.GetBySymbolAsync(
                     symbol,
                     InstrumentType.Crypto,
@@ -140,6 +129,17 @@ namespace TradingPlatform.Data.Services
                     await _unitOfWork.RollbackAsync(cancellationToken);
                     await LogFailureForAccountAsync(account.UserId, "CryptoPurchaseFailed", "INSTRUMENT_NOT_FOUND", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("InstrumentNotFound", $"Instrument '{symbol}' not found. Please contact admin to add this instrument.");
+                }
+
+                var amountInAccountCurrency = decimal.Round(
+                    await _exchangeService.ConvertCurrencyAsync(instrument.QuoteCurrency, account.Currency, totalValue),
+                    2,
+                    MidpointRounding.AwayFromZero);
+                if (account.AvailableBalance < amountInAccountCurrency)
+                {
+                    await _unitOfWork.RollbackAsync(cancellationToken);
+                    await LogFailureForAccountAsync(account.UserId, "CryptoPurchaseFailed", "INSUFFICIENT_FUNDS", txId, CancellationToken.None);
+                    return Result<CryptoTransactionDto>.Failure("InsufficientFunds", "Not enough available balance");
                 }
                 var instrumentId = instrument.Id;
 
@@ -308,11 +308,6 @@ namespace TradingPlatform.Data.Services
                     return Result<CryptoTransactionDto>.Failure("InsufficientPosition", "Not enough quantity to sell");
                 }
 
-                var amountInAccountCurrency = decimal.Round(
-                    await _exchangeService.ConvertCurrencyAsync("USD", account.Currency, totalValue),
-                    2,
-                    MidpointRounding.AwayFromZero);
-
                 var instrument = await _unitOfWork.Instruments.GetBySymbolAsync(
                     symbol,
                     InstrumentType.Crypto,
@@ -323,6 +318,11 @@ namespace TradingPlatform.Data.Services
                     await LogFailureForAccountAsync(account.UserId, "CryptoSaleFailed", "INSTRUMENT_NOT_FOUND", txId, CancellationToken.None);
                     return Result<CryptoTransactionDto>.Failure("InstrumentNotFound", $"Instrument '{symbol}' not found. Please contact admin to add this instrument.");
                 }
+
+                var amountInAccountCurrency = decimal.Round(
+                    await _exchangeService.ConvertCurrencyAsync(instrument.QuoteCurrency, account.Currency, totalValue),
+                    2,
+                    MidpointRounding.AwayFromZero);
                 var instrumentId = instrument.Id;
 
                 var completedTx = new Core.Interfaces.CryptoTransaction(

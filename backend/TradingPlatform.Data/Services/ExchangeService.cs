@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using TradingPlatform.Core.Interfaces;
 using TradingPlatform.Data.Repositories;
 
@@ -10,6 +11,7 @@ namespace TradingPlatform.Data.Services;
 public class ExchangeService : IExchangeService
 {
     private readonly IExchangeRateRepository _exchangeRateRepository;
+    private readonly IReadOnlyDictionary<string, string> _currencyMappings;
     
     /// <summary>
     /// Exchange margin multiplier (e.g., 1.0 = no margin, 1.05 = 5% margin)
@@ -17,9 +19,16 @@ public class ExchangeService : IExchangeService
     /// </summary>
     private const decimal ExchangeMargin = 1m;
 
-    public ExchangeService(IExchangeRateRepository exchangeRateRepository)
+    public ExchangeService(IExchangeRateRepository exchangeRateRepository, IConfiguration? configuration = null)
     {
         _exchangeRateRepository = exchangeRateRepository;
+        _currencyMappings = (configuration?
+            .GetSection("CurrencyMappings")
+            .Get<Dictionary<string, string>>() ?? new Dictionary<string, string>())
+            .ToDictionary(
+                pair => pair.Key.Trim().ToUpperInvariant(),
+                pair => pair.Value.Trim().ToUpperInvariant(),
+                StringComparer.OrdinalIgnoreCase);
     }
 
     public async Task<decimal> ConvertCurrencyAsync(string fromCurrency, string toCurrency, decimal amount)
@@ -35,21 +44,23 @@ public class ExchangeService : IExchangeService
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var from = fromCurrency.Trim().ToUpperInvariant();
-        var to = toCurrency.Trim().ToUpperInvariant();
+        var from = NormalizeCurrency(fromCurrency);
+        var to = NormalizeCurrency(toCurrency);
         if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to))
             throw new ArgumentException("Both currencies are required.");
 
         var rate = await GetRateAsync(from, to);
         return new TradingPlatform.Core.Models.CurrencyConversionQuote(
-            from,
-            to,
+            NormalizeCurrency(fromCurrency),
+            NormalizeCurrency(toCurrency),
             rate * ExchangeMargin,
             amount * rate * ExchangeMargin);
     }
 
     private async Task<decimal> GetRateAsync(string fromCurrency, string toCurrency)
     {
+        fromCurrency = NormalizeCurrency(fromCurrency);
+        toCurrency = NormalizeCurrency(toCurrency);
         if (fromCurrency == toCurrency)
             return 1m;
 
@@ -70,5 +81,17 @@ public class ExchangeService : IExchangeService
 
         throw new InvalidOperationException(
             $"No exchange rate found for conversion from {fromCurrency} to {toCurrency}.");
+    }
+
+    private string NormalizeCurrency(string currency)
+    {
+        var normalized = currency.Trim().ToUpperInvariant();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (_currencyMappings.TryGetValue(normalized, out var mapped) &&
+               visited.Add(normalized))
+        {
+            normalized = mapped.Trim().ToUpperInvariant();
+        }
+        return normalized;
     }
 }

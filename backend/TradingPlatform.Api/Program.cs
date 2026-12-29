@@ -20,6 +20,7 @@ using TradingPlatform.Api.Extensions;
 using TradingPlatform.Core.Enums;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("CurrencyMappings.json", optional: false, reloadOnChange: true);
 
 builder.Services.AddOpenApi();
 

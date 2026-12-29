@@ -16,14 +16,25 @@ export const InstrumentModal: React.FC<InstrumentModalProps> = ({ isOpen, instru
     type: 'Stock',
     pillar: 'Stocks',
     baseCurrency: 'USD',
-    quoteCurrency: 'USD'
+    quoteCurrency: 'USD',
+    cfdSpecification: undefined
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (instrument) {
-      setFormData(instrument);
+      setFormData({
+        ...instrument,
+        cfdSpecification: instrument.type === 'Cfd'
+          ? instrument.cfdSpecification ?? {
+              contractSize: 1,
+              minimumLeverage: 1,
+              maximumLeverage: 20,
+              isTradingEnabled: true,
+            }
+          : undefined,
+      });
     } else {
       setFormData({
         symbol: '',
@@ -32,7 +43,8 @@ export const InstrumentModal: React.FC<InstrumentModalProps> = ({ isOpen, instru
         type: 'Stock',
         pillar: 'Stocks',
         baseCurrency: 'USD',
-        quoteCurrency: 'USD'
+        quoteCurrency: 'USD',
+        cfdSpecification: undefined
       });
     }
     setError(null);
@@ -40,7 +52,39 @@ export const InstrumentModal: React.FC<InstrumentModalProps> = ({ isOpen, instru
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
+    if (name === 'type') {
+      setFormData(prev => ({
+        ...prev,
+        type: value as Instrument['type'],
+        pillar: value === 'Cfd' ? 'Cfd' : prev.pillar,
+        cfdSpecification: value === 'Cfd'
+          ? prev.cfdSpecification ?? {
+              contractSize: 1,
+              minimumLeverage: 1,
+              maximumLeverage: 20,
+              isTradingEnabled: true,
+            }
+          : undefined,
+      }));
+      return;
+    }
     setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const handleCfdSpecificationChange = (
+    field: 'contractSize' | 'minimumLeverage' | 'maximumLeverage' | 'isTradingEnabled',
+    value: number | boolean,
+  ) => {
+    setFormData(prev => ({
+      ...prev,
+      cfdSpecification: {
+        contractSize: prev.cfdSpecification?.contractSize ?? 1,
+        minimumLeverage: prev.cfdSpecification?.minimumLeverage ?? 1,
+        maximumLeverage: prev.cfdSpecification?.maximumLeverage ?? 20,
+        isTradingEnabled: prev.cfdSpecification?.isTradingEnabled ?? true,
+        [field]: value,
+      },
+    }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -50,6 +94,16 @@ export const InstrumentModal: React.FC<InstrumentModalProps> = ({ isOpen, instru
     if (!formData.symbol?.trim() || !formData.name?.trim() || !formData.description?.trim()) {
       setError('Symbol, Name, and Description are required');
       return;
+    }
+    if (formData.type === 'Cfd') {
+      const specification = formData.cfdSpecification;
+      if (!specification ||
+        specification.contractSize <= 0 ||
+        specification.minimumLeverage < 1 ||
+        specification.maximumLeverage < specification.minimumLeverage) {
+        setError('CFD contract size and leverage limits are required and must be valid');
+        return;
+      }
     }
 
     setLoading(true);
@@ -170,6 +224,58 @@ export const InstrumentModal: React.FC<InstrumentModalProps> = ({ isOpen, instru
                 />
               </div>
             </div>
+
+            {formData.type === 'Cfd' && formData.cfdSpecification && (
+              <fieldset style={{ border: '1px solid #ddd', padding: '12px', marginBottom: '12px' }}>
+                <legend>Konfiguracja CFD</legend>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div className="form-group">
+                    <label>Wielkość kontraktu</label>
+                    <input
+                      type="number"
+                      min="0.00000001"
+                      step="any"
+                      value={formData.cfdSpecification.contractSize}
+                      onChange={(e) => handleCfdSpecificationChange('contractSize', Number(e.target.value))}
+                      disabled={loading}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Minimalna dźwignia</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={formData.cfdSpecification.minimumLeverage}
+                      onChange={(e) => handleCfdSpecificationChange('minimumLeverage', Number(e.target.value))}
+                      disabled={loading}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Maksymalna dźwignia</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={formData.cfdSpecification.maximumLeverage}
+                      onChange={(e) => handleCfdSpecificationChange('maximumLeverage', Number(e.target.value))}
+                      disabled={loading}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={formData.cfdSpecification.isTradingEnabled}
+                        onChange={(e) => handleCfdSpecificationChange('isTradingEnabled', e.target.checked)}
+                        disabled={loading}
+                      />
+                      {' '}Handel CFD włączony
+                    </label>
+                  </div>
+                </div>
+              </fieldset>
+            )}
           </div>
 
           <div className="modal-footer">

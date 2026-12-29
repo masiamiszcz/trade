@@ -25,4 +25,11 @@
     <ProjectReference Include="..\TradingPlatform.Data\TradingPlatform.Data.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="CurrencyMappings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>
